@@ -1,8 +1,8 @@
 """Run the brain in its own process so the screen and the fly never wait on it.
 
 Brian2's simulation holds Python's global lock while it computes, which starves the UI's timers
-when both share a process. RemoteBrain has the same live_* methods as Brain; the 15 million
-synapses live only in the child process.
+when both share a process. RemoteBrain has the same live_* methods as Brain; the child runs
+fastbrain.FastBrain (the same model, checked against Brian2 by `python fastbrain.py`).
 """
 import multiprocessing as mp
 
@@ -12,10 +12,9 @@ from brain import Atlas
 
 
 def _serve(conn):
-    from brian2.utils.logger import BrianLogger
-    BrianLogger.log_level_error()
-    from brain import Brain
-    b = Brain()
+    from fastbrain import FastBrain          # same model as brain.Brain, only active neurons simulated
+    b = FastBrain()
+    b.probe(wake=['LB3c'], ms_run=5)         # compile the kernel before saying ready
     conn.send('ready')
     while True:
         cmd, *args = conn.recv()

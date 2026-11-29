@@ -14,6 +14,7 @@ python lab.py   tests the world rules without loading the brain
 """
 import random
 import threading
+import time
 from collections import deque
 
 import numpy as np
@@ -41,6 +42,7 @@ FOOD = {  # kind -> (taste neuron types, icon, floor colour)
     'water': (['LB3a'], '≈≈', '#002a5a'),
 }
 CHUNK_MS = 50
+FOOD_UNITS = 80             # bites in a food pile (one bite per 50 ms of eating)
 FEED_HZ, ESCAPE_HZ, TOUCH_HZ, PAIN_AVOID = 20, 60, 30, 0.25
 STIM_HZ = 150
 HIST = 26
@@ -64,6 +66,7 @@ class World:
         self.trail = deque(maxlen=24)
         self.free_to_walk = True   # False while the brain is handling something (food, a bump, pain)
         self.hold = 0              # brain updates to stay put after touching something new
+        self.steps = 0             # walking steps taken (drives the leg animation)
         self.mouth_blocked = False
         self.shadow = None         # chunks since the shadow appeared, or None
         self.keep_scaring = False
@@ -90,7 +93,7 @@ class World:
     def give(self, kind):
         for p in [self.fly] + self.around():
             if not self.blocked(*p) and p not in self.items:
-                self.items[p] = [kind, 20]
+                self.items[p] = [kind, FOOD_UNITS]
                 self.taste_pause()
                 return True
         return False
@@ -106,7 +109,7 @@ class World:
         elif kind == 'rock':
             self.rocks.add((x, y))
         elif kind in FOOD:
-            self.items[(x, y)] = [kind, 20]
+            self.items[(x, y)] = [kind, FOOD_UNITS]
 
     def take_food(self):
         self.items.clear()
@@ -119,7 +122,7 @@ class World:
         fx, fy = self.fly
         for i, kind in enumerate(kinds[:3]):
             if fx + 3 < self.w and 0 <= fy - 1 + i < self.h:
-                self.items[(fx + 3, fy - 1 + i)] = [kind, 20]
+                self.items[(fx + 3, fy - 1 + i)] = [kind, FOOD_UNITS]
         for y in range(self.h):
             if fx + 2 < self.w:
                 self.glass.add((fx + 2, y))
@@ -137,6 +140,7 @@ class World:
             return False
         self.trail.append(self.fly)
         self.fly = (x, y)
+        self.steps += 1
         return True
 
     # ---- senses in
@@ -172,13 +176,15 @@ class World:
                 self.next_scare = random.randint(30, 45)
         if run_hz >= ESCAPE_HZ and self.shadow is not None:
             self.jump()
-            self.doing = 'jumped away (escape)'
+            self.doing = 'jumping away (escape)'
             self.free_to_walk = True
             return events + ['escape']
         food_here = [p for p in [self.fly] + self.around() if p in self.items and self.items[p][0] != 'bitter']
         self.eating = eat_hz >= FEED_HZ and bool(food_here) and not self.mouth_blocked
         if self.eating:
             p = food_here[0]
+            if p != self.fly:
+                self.heading = DIRS.index((p[0] - self.fly[0], p[1] - self.fly[1]))
             self.items[p][1] -= 1
             self.eaten += 1
             if self.items[p][1] <= 0:
@@ -273,7 +279,7 @@ class World:
                     if not gap <= y <= gap + 2:
                         self.rocks.add((x, y))
             self.fly = (2, h // 2)
-            self.items[(w - 3, h // 2)] = ['sugar', 20]
+            self.items[(w - 3, h // 2)] = ['sugar', FOOD_UNITS]
         elif name == 'pain':
             for x in range(12, 20):
                 for y in range(h // 2 - 4, h // 2 + 5):
@@ -294,14 +300,14 @@ class World:
             for y in range(3, h - 6):
                 self.glass.add((w // 2, y))
             self.glass.discard((4, h // 2))
-            self.items[(w // 2 + 3, h // 2)] = ['sugar', 20]
+            self.items[(w // 2 + 3, h // 2)] = ['sugar', FOOD_UNITS]
             self.fly = (1, h // 2)
             self.heading = 0
         elif name == 'feast':
             for _ in range(10):
                 p = (random.randrange(w), random.randrange(h))
                 if p != self.fly:
-                    self.items[p] = [random.choice(['sugar', 'sugar', 'salt', 'bitter', 'water']), 20]
+                    self.items[p] = [random.choice(['sugar', 'sugar', 'salt', 'bitter', 'water']), FOOD_UNITS]
 
 
 class Arena(Widget):
@@ -312,9 +318,14 @@ class Arena(Widget):
         self.world = world
         self.tool = None
         self.mood = 0.0            # >0 pleasure, <0 pain, for the glow around the fly
+        self.frame = 0             # animation tick: wing flutter, proboscis pulse
 
     def on_mount(self):
-        self.set_interval(0.3, self.refresh)
+        self.set_interval(0.2, self.tick)
+
+    def tick(self):
+        self.frame += 1
+        self.refresh()
 
     def origin(self):
         w = self.world
@@ -326,12 +337,49 @@ class Arena(Widget):
             self.world.place((e.x - ox) // 2, e.y - oy, self.tool)
             self.refresh()
 
+    def sprite(self):
+        """The fly drawn over the cells around it: {cell: (text, style, background or None)}.
+        Body on its own cell; head with big red eyes ahead; striped abdomen behind; wings behind
+        to each side; legs to each side. Parts only cover free floor, never food, glass or rocks."""
+        w = self.world
+        fx, fy = w.fly
+        dx, dy = DIRS[w.heading]
+        px, py = -dy, dx                                  # perpendicular to the heading
+        parts = {}
+
+        def put(x, y, text, style, bg=None, over=False):
+            p = (x, y)
+            if 0 <= x < w.w and 0 <= y < w.h and (over or not (p in w.items or p in w.glass or p in w.rocks)):
+                parts[p] = (text, style, bg)
+
+        flutter = w.escaped or w.shadow is not None
+        wing = '▒▒' if (flutter and self.frame % 2) else '░░'
+        legs = '╱╲' if w.steps % 2 else '╲╱'
+        put(fx - dx + px, fy - dy + py, wing, 'bold #9fdcff')
+        put(fx - dx - px, fy - dy - py, wing, 'bold #9fdcff')
+        put(fx - dx, fy - dy, '▚▞', 'bold #ffd60a', '#5a3a00')        # striped abdomen
+        put(fx + px, fy + py, legs, '#c8ccff')
+        put(fx - px, fy - py, legs, '#c8ccff')
+        put(fx + dx, fy + dy, '●■' if w.mouth_blocked else '●●', 'bold #ff3b3b')   # big red compound eyes
+        if w.eating:                                                  # proboscis on the food, pulsing
+            put(fx + dx, fy + dy, '◆◆' if self.frame % 2 else '◇◇', f'bold {AMBER}', '#7a3d00', over=True)
+        mood = ('#7a3d00' if w.eating else '#6a0060' if self.mood > 0.25 else
+                '#70001e' if self.mood < -0.25 else '#3a4266' if w.mouth_blocked else '#5a3a14')
+        if w.escaped:
+            for ex, ey in ((1, 1), (-1, 1), (1, -1), (-1, -1), (2, 0), (-2, 0)):
+                put(fx + ex, fy + ey, '**', f'bold {PINK}')
+            put(fx, fy, '██', f'bold {VOID}', '#2a1a6a', over=True)
+        else:
+            put(fx, fy, '██', 'bold #d08a3a', mood, over=True)          # body (thorax)
+        return parts
+
     def render(self):
         w = self.world
         ox, oy = self.origin()
         loom = w.loom()
         trail = {p: i for i, p in enumerate(w.trail)}
         fx, fy = w.fly
+        sprite = self.sprite()
         out = Text(no_wrap=True, overflow='crop')
         out.append('\n' * oy)
         for y in range(w.h):
@@ -344,13 +392,9 @@ class Arena(Widget):
                     if d <= r:
                         bg = '#3f24a0' if d < r * 0.5 else '#2a1a6a'
                 p = (x, y)
-                if p == w.fly:
-                    if w.escaped:
-                        out.append('**', f'bold {VOID} on {bg}')
-                    else:
-                        glow = ('#7a3d00' if w.eating else '#6a0060' if self.mood > 0.25 else
-                                '#70001e' if self.mood < -0.25 else '#3a4266' if w.mouth_blocked else bg)
-                        out.append('Ж ', f'bold {BONE} on {glow}')
+                if p in sprite:
+                    text, style, own_bg = sprite[p]
+                    out.append(text, f'{style} on {own_bg or bg}')
                 elif p in w.rocks:
                     out.append('██', '#8a93c8 on #2a3060')
                 elif p in w.glass:
@@ -358,7 +402,7 @@ class Arena(Widget):
                 elif p in w.items:
                     kind, amount = w.items[p]
                     icon, floor = FOOD[kind][1], FOOD[kind][2]
-                    out.append(icon if amount > 6 else '░░', f'{FOOD_COLOUR[kind]} on {floor}')
+                    out.append(icon if amount > FOOD_UNITS // 4 else '░░', f'{FOOD_COLOUR[kind]} on {floor}')
                 elif p in trail:
                     out.append('• ', f'bold {RAINBOW[trail[p] % len(RAINBOW)]} on {bg}')
                 else:
@@ -419,6 +463,7 @@ class LabScreen(Screen):
                      [s[0] for s in self.SENSES] + ['pleasure', 'pain', 'eat', 'run']}
         self.joy = self.hurt = 0.0
         self.t = 0.0
+        self.slow = 1.0
         self.paused = False
         self.stop = threading.Event()
         self.flash = ''
@@ -500,12 +545,16 @@ class LabScreen(Screen):
                 if self.paused:
                     self.stop.wait(0.1)
                     continue
+                t0 = time.perf_counter()
                 rates = b.live_step(self.world.senses(), CHUNK_MS)
-                self.app.call_from_thread(self.after_chunk, rates)
+                spent = time.perf_counter() - t0
+                self.app.call_from_thread(self.after_chunk, rates, spent)
+                if spent < CHUNK_MS / 1000:              # faster than real time: wait, so brain time = real time
+                    self.stop.wait(CHUNK_MS / 1000 - spent)
         finally:
             b.live_stop()
 
-    def after_chunk(self, rates):
+    def after_chunk(self, rates, spent=CHUNK_MS / 1000):
         b, w, v = self.brain, self.world, self.val
         self.t += CHUNK_MS / 1000
         for name, types, _ in self.SENSES:
@@ -526,7 +575,9 @@ class LabScreen(Screen):
         self.paint_boxes(eat, run)
         self.query_one('#why', Static).update(self.explain(eat, run))
         self.draw_signals(int((rates > 0).sum()))
-        self.query_one('#clock', Static).update(f'[{DIM}]brain time[/] [b]{self.t:5.2f} s[/]  [{DIM}]· slow motion[/]')
+        self.slow += 0.2 * (max(1.0, spent / (CHUNK_MS / 1000)) - self.slow)
+        pace = '[#2ee86b]real time[/]' if self.slow < 1.15 else f'[{AMBER}]{self.slow:.1f}x slow motion[/]'
+        self.query_one('#clock', Static).update(f'[{DIM}]brain time[/] [b]{self.t:5.2f} s[/]  {pace}')
         arena.refresh()
 
     def paint_boxes(self, eat, run):
@@ -686,7 +737,7 @@ def check():
     assert moved >= 3 and len(w.trail) >= 3, 'it walks on its own and leaves a trail'
     w.reset()
     w.fly, w.heading = (5, 5), 0
-    w.items[(7, 5)] = ['sugar', 20]
+    w.items[(7, 5)] = ['sugar', FOOD_UNITS]
     w.step()
     assert not w.free_to_walk and 'sugar' in w.contact(), 'it stops when its feet reach food'
     w.react(eat_hz=80, run_hz=0)

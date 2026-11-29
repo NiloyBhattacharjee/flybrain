@@ -27,6 +27,8 @@ Watch four things:
   [b {BLOOD}]RUN?[/]       its escape neuron. When it fires, it jumps away.
   [b #ff3df2]PLEASURE[/]   circuits that light up only for good things (sugar, salt).
   [b #ff2e63]PAIN[/]       circuits that light up only for bad things (bitter, a threat).
+  [b #ffd60a]FRUSTRATION[/] builds when it wants to eat but can't, or keeps bumping into things;
+               too much and it gives up. (An added layer: the wiring itself has no frustration.)
 
 [{DIM}]Its walking is a simple built-in pattern (this is a brain model, with no leg circuitry);
 the brain decides when it stops, eats, flees, turns away from pain or backs off an obstacle.[/]"""
@@ -94,6 +96,7 @@ class FlyApp(App):
     #s_threat {{ background: #9b5cff; color: #ffffff; }}
     #s_maze {{ background: #00e5ff; color: #00181c; }}
     #s_feast {{ background: #ffd60a; color: #1a1500; }}
+    #s_frustrate {{ background: #ff8c1a; color: #1a0b00; }}
     #t_rock {{ background: #8a93c8; color: #0b1026; }}
     #t_glass {{ background: #00c2a8; color: #001a16; }}
     #t_sugar {{ background: #ff8c1a; color: #1a0b00; }}
@@ -115,6 +118,8 @@ class FlyApp(App):
     #run.on {{ border: heavy #ff3b3b; background: #3a0a0a; }}
     #joy.on {{ border: heavy #ff3df2; background: #3a0036; }}
     #hurt.on {{ border: heavy #ff2e63; background: #3a0012; }}
+    #frus {{ border-title-color: #ffd60a; }}
+    #frus.on {{ border: heavy #ffd60a; background: #3a3000; }}
     #why {{ height: 5; padding: 0 2; }}
     #right {{ width: 56; background: #0f2238; border-left: heavy #ffd60a; padding: 1 1 0 1; }}
     #signals {{ height: 17; }}

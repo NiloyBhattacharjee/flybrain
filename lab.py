@@ -44,6 +44,10 @@ FOOD = {  # kind -> (taste neuron types, icon, floor colour)
 CHUNK_MS = 50
 FOOD_UNITS = 80             # bites in a food pile (one bite per 50 ms of eating)
 FEED_HZ, ESCAPE_HZ, TOUCH_HZ, PAIN_AVOID = 20, 60, 30, 0.25
+# frustration (an added layer on top of the connectome model; per 50 ms brain update)
+FRUSTRATE_BLOCKED, FRUSTRATE_BUMP, CALM_EATING, CALM_DECAY = 0.012, 0.08, 0.03, 0.995
+GIVE_UP_AT, GIVE_UP_FOR = 0.8, 80       # gives up at 80% and ignores food for 4 s
+ATTENTION_LOSS = 0.6                    # at 100% frustration its taste input is cut by 60%
 STIM_HZ = 150
 HIST = 26
 SPEEDS = [('slow', 0.3), ('normal', 0.12), ('fast', 0.05)]   # seconds per walking step
@@ -67,6 +71,8 @@ class World:
         self.free_to_walk = True   # False while the brain is handling something (food, a bump, pain)
         self.hold = 0              # brain updates to stay put after touching something new
         self.steps = 0             # walking steps taken (drives the leg animation)
+        self.frustration = 0.0     # 0..1, builds when it wants to eat but can't, or keeps bumping
+        self.gave_up = 0           # brain updates left during which it ignores food
         self.mouth_blocked = False
         self.shadow = None         # chunks since the shadow appeared, or None
         self.keep_scaring = False
@@ -149,9 +155,10 @@ class World:
 
     def senses(self):
         rates = {}
+        attention = 1 - ATTENTION_LOSS * self.frustration
         for kind in self.contact():
             for t in FOOD[kind][0]:
-                rates[t] = STIM_HZ
+                rates[t] = STIM_HZ * (1.0 if kind == 'bitter' else attention)
         if self.touch:
             for t in TOUCH:
                 rates[t] = STIM_HZ
@@ -180,6 +187,22 @@ class World:
             self.free_to_walk = True
             return events + ['escape']
         food_here = [p for p in [self.fly] + self.around() if p in self.items and self.items[p][0] != 'bitter']
+        if self.gave_up:
+            self.gave_up -= 1
+            food_here = []                 # it has given up on food for now
+        blocked = eat_hz >= FEED_HZ and bool(food_here) and self.mouth_blocked
+        if blocked:
+            self.frustration = min(1.0, self.frustration + FRUSTRATE_BLOCKED)
+        else:
+            self.frustration *= CALM_DECAY
+        if blocked and self.frustration >= GIVE_UP_AT:
+            self.give_up()
+            return events + ['gave_up']
+        if food_here and self.mouth_blocked:          # at food it can't eat: it stays and keeps trying
+            self.eating = False
+            self.doing = 'trying to eat (mouth covered)' if blocked else 'tasting the food (mouth covered)'
+            self.free_to_walk = False
+            return events
         self.eating = eat_hz >= FEED_HZ and bool(food_here) and not self.mouth_blocked
         if self.eating:
             p = food_here[0]
@@ -192,15 +215,12 @@ class World:
                 events.append('finished')
             self.doing = 'eating'
             self.free_to_walk = False
-            return events
-        if eat_hz >= FEED_HZ and food_here:
-            self.doing = 'trying to eat (mouth covered)'
-            self.free_to_walk = False
+            self.frustration = max(0.0, self.frustration - CALM_EATING)
             return events
         if not self.walking:
             self.doing = 'standing still'
             return events
-        if self.hold and self.contact():
+        if self.hold and self.contact() and not self.gave_up:
             self.hold -= 1             # still tasting: give its brain a moment to decide
             return events
         self.hold = 0
@@ -211,11 +231,26 @@ class World:
             return events + ['avoid']
         if touch_hz >= TOUCH_HZ:
             self.back_off()
+            self.frustration = min(1.0, self.frustration + FRUSTRATE_BUMP)
             self.doing = 'backing off an obstacle'
             return events + ['bump']
-        if self.doing not in ('walking',) and not self.contact():
+        if self.gave_up:
+            self.doing = 'walking away (gave up)'
+        elif self.doing not in ('walking',) and not self.contact():
             self.doing = 'walking'
         return events
+
+    def give_up(self):
+        """Too frustrated: turn away from the food it can't have and walk off for a while."""
+        self.gave_up = GIVE_UP_FOR
+        food = [p for p in self.around() if p in self.items]
+        if food:
+            fx, fy = self.fly
+            away = (fx - food[0][0], fy - food[0][1])
+            self.heading = DIRS.index(away) if away in DIRS else (self.heading + 4) % 8
+        self.hold = 0
+        self.free_to_walk = True
+        self.doing = 'giving up (too frustrated)'
 
     def step(self):
         """One walking step between brain updates. It stops on anything new so the brain can react."""
@@ -225,7 +260,7 @@ class World:
         self.wander()
         if self.doing == 'bumped into something':
             self.free_to_walk = False
-        elif set(self.contact()) - before:
+        elif set(self.contact()) - before and not (self.gave_up and 'bitter' not in set(self.contact()) - before):
             self.taste_pause()
             self.doing = f'stopping: its feet touch {" and ".join(sorted(set(self.contact()) - before))}'
         return True
@@ -235,7 +270,7 @@ class World:
         self.hold = 4
 
     def wander(self):
-        if random.random() < 0.2:
+        if random.random() < 0.2 + 0.5 * self.frustration:     # frustrated flies are restless
             self.heading = (self.heading + random.choice((-1, 1))) % 8
         if self.move(*DIRS[self.heading]):
             self.doing = 'walking'
@@ -303,6 +338,9 @@ class World:
             self.items[(w // 2 + 3, h // 2)] = ['sugar', FOOD_UNITS]
             self.fly = (1, h // 2)
             self.heading = 0
+        elif name == 'frustrate':
+            self.give('sugar')
+            self.mouth_blocked = True
         elif name == 'feast':
             for _ in range(10):
                 p = (random.randrange(w), random.randrange(h))
@@ -427,6 +465,7 @@ TITLE = '[b #ff3b3b]F[/][b #ff8c1a]L[/][b #ffd60a]Y[/] [b #00e5ff]B[/][b #3d8bff
 SCENES = [
     ('roam', 'Free roam'), ('obstacles', 'Obstacle course'), ('pain', 'Pain zone'),
     ('threat', 'Constant threat'), ('maze', 'Glass maze'), ('feast', 'Mixed buffet'),
+    ('frustrate', 'Frustration test'),
 ]
 SCENE_NOTE = {
     'roam': 'An empty floor. Watch it walk. Draw rocks or food in its way.',
@@ -435,6 +474,7 @@ SCENE_NOTE = {
     'threat': 'It has sugar, but a shadow keeps coming back. Food or fear?',
     'maze': 'Sugar inside a glass box with one way in. It can bump around for a long time.',
     'feast': 'Sugar, salt, water and poison scattered around.',
+    'frustrate': 'Sugar right beside it, but its mouth is covered. Watch frustration build until it gives up.',
 }
 TOOLS = [('rock', 'rock'), ('glass', 'glass'), ('sugar', 'sugar'), ('bitter', 'poison'), ('erase', 'erase')]
 
@@ -454,7 +494,7 @@ class LabScreen(Screen):
         self.world = World()
         self.val = valence.load()
         self.hist = {k: deque([0.0] * HIST, maxlen=HIST) for k in
-                     [s[0] for s in self.SENSES] + ['pleasure', 'pain', 'eat', 'run']}
+                     [s[0] for s in self.SENSES] + ['pleasure', 'pain', 'frustration', 'eat', 'run']}
         self.joy = self.hurt = 0.0
         self.t = 0.0
         self.slow = 1.0
@@ -492,6 +532,7 @@ class LabScreen(Screen):
                     yield Static('', id='run', classes='box')
                     yield Static('', id='joy', classes='box')
                     yield Static('', id='hurt', classes='box')
+                    yield Static('', id='frus', classes='box')
                 yield Static('', id='why')
             with Vertical(id='right'):
                 yield Static('', id='signals')
@@ -513,6 +554,8 @@ class LabScreen(Screen):
         self.query_one('#hurt').border_title = 'PAIN'
         self.query_one('#joy').border_subtitle = 'good-only circuits'
         self.query_one('#hurt').border_subtitle = 'bad-only circuits'
+        self.query_one('#frus').border_title = 'FRUSTRATION'
+        self.query_one('#frus').border_subtitle = 'added layer'
         self.paint_boxes(0, 0)
         self.query_one('#why', Static).update(f'[{DIM}]{self.scene_note}[/]')
         self.speed = 1
@@ -560,6 +603,9 @@ class LabScreen(Screen):
         for k, x in (('eat', eat), ('run', run), ('pleasure', 100 * self.joy), ('pain', 100 * self.hurt)):
             self.hist[k].append(x)
         events = w.react(eat, run, self.hist['touch'][-1], self.hurt)
+        self.hist['frustration'].append(100 * w.frustration)
+        if 'gave_up' in events:
+            self.flash = f'[b {YELLOW}]Too frustrated: it gave up on the food and walked away.[/]'
         arena = self.query_one(Arena)
         arena.mood = self.joy - self.hurt
         idx = np.flatnonzero(rates > 0)
@@ -583,6 +629,8 @@ class LabScreen(Screen):
         box('#run', run >= ESCAPE_HZ, 'YES' if run >= ESCAPE_HZ else 'no', run / 200, BLOOD, f'{run:.0f} Hz')
         box('#joy', self.joy >= 0.2, f'{100 * self.joy:3.0f}%', self.joy, PINK, '')
         box('#hurt', self.hurt >= 0.2, f'{100 * self.hurt:3.0f}%', self.hurt, RED, '')
+        f = self.world.frustration
+        box('#frus', f >= 0.2, f'{100 * f:3.0f}%', f, YELLOW, '')
 
     def explain(self, eat, run):
         w = self.world
@@ -592,9 +640,13 @@ class LabScreen(Screen):
             lines.append('A shadow is coming at it: its looming detectors fire and drive the escape neuron.')
         if tastes:
             lines.append(f'Its feet touch [b]{" and ".join(tastes)}[/].')
-        if eat >= FEED_HZ and w.mouth_blocked:
+        if eat >= FEED_HZ and w.mouth_blocked and not w.gave_up:
             lines.append(f'[{AMBER}]Its brain keeps saying EAT ({eat:.0f} Hz) but its mouth is covered.[/] '
-                         f'[{DIM}]This model has no frustration or memory, so the urge never fades.[/]')
+                         f'[{YELLOW}]Frustration is building ({100 * w.frustration:.0f}%).[/]')
+        elif w.gave_up:
+            lines.append(f'[{YELLOW}]It has given up on food for now and walks away, restless.[/]')
+        elif w.frustration >= 0.3:
+            lines.append(f'[{YELLOW}]It is frustrated ({100 * w.frustration:.0f}%): restless, and tastes matter less to it.[/]')
         if 'bitter' in tastes and ('sugar' in tastes or 'salt' in tastes) and eat < FEED_HZ:
             lines.append(f'[{RED}]The bitter taste cancels the urge to eat.[/]')
         if w.shadow is not None and ('sugar' in tastes or 'salt' in tastes) and eat < FEED_HZ:
@@ -619,7 +671,7 @@ class LabScreen(Screen):
             h = self.hist[name]
             rows.append(f'  {name:9s}[{colour}]{spark(h, 200)}[/] {h[-1]:4.0f} Hz')
         rows.append(f'[b {PINK}]HOW IT FEELS[/]')
-        for name, colour in (('pleasure', PINK), ('pain', RED)):
+        for name, colour in (('pleasure', PINK), ('pain', RED), ('frustration', YELLOW)):
             h = self.hist[name]
             rows.append(f'  {name:9s}[{colour}]{spark(h, 100)}[/] {h[-1]:4.0f} %')
         rows.append(f'[b {YELLOW}]WHAT IT DECIDES[/]')
@@ -739,6 +791,22 @@ def check():
     for name in SCENE_NOTE:
         w.scene(name)
         assert not w.blocked(*w.fly), f'scene {name}: fly starts on open floor'
+    w.reset()
+    w.scene('frustrate')
+    taste_before = w.senses()['LB3c']
+    for _ in range(200):
+        ev = w.react(eat_hz=80, run_hz=0)
+        if 'gave_up' in ev:
+            break
+    assert 'gave_up' in ev and w.frustration >= GIVE_UP_AT, 'blocked from eating -> frustration builds until it gives up'
+    w.gave_up = 0
+    assert w.senses().get('LB3c', 0) < taste_before, 'a frustrated fly pays less attention to the taste'
+    w.give_up()
+    assert w.step() and w.gave_up, 'after giving up it walks away'
+    peak = w.frustration
+    for _ in range(300):
+        w.react(eat_hz=0, run_hz=0)
+    assert w.frustration < peak / 3, 'frustration cools down when nothing frustrates it'
     print('lab world OK')
 
 

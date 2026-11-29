@@ -76,4 +76,10 @@ Brian2 2.9 crashes with NumPy 2.4, hence the pin. Loading the connectome takes 1
 .venv\Scripts\python possession.py           # full-screen terminal game, optional level number
 .venv\Scripts\python possession.py --check   # every level solvable, none won by doing nothing
 ```
-Keys: F5 whisper · w/b/t on a highlighted row = wake/bind/trace · click a row to trace · F2 hint.
+Everything is a button; keys too: F5 whisper · w/b/t on a highlighted row · F2 hint.
+
+**Fly Lab** (top bar): move the fly with the arrow keys, place sugar, salt, bitter, water and glass,
+send a shadow, block its mouth, or pick a ready-made scenario. Its senses drive the real taste,
+touch and looming neurons and the brain runs live; feeding (MN9) and escape (giant fiber DNp01)
+are its decisions. `python lab.py` tests the world rules. Smell is left out: any odor input sets
+off a runaway in the antennal lobe in this model.

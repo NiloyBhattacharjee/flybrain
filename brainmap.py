@@ -5,15 +5,21 @@ import numpy as np
 from rich.text import Text
 from textual.widget import Widget
 
-VOID, AMBER, BONE, DIM, BLOOD = '#7c6be8', '#e8913a', '#4a4060', '#9a8fae', '#ef6b6b'
+VOID, AMBER, BONE, DIM, BLOOD = '#9b5cff', '#ff8c1a', '#f4f4ff', '#8f9bd0', '#ff3b3b'
 
 
 # ---------------------------------------------------------------- brain map
 # braille dot bits, indexed [dx][dy] inside a 2x4 cell
 BITS = np.array([[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]], dtype=np.uint8)
-PINK, RED = '#f06aa8', '#e8476b'
-STYLE = {1: '#e6def3', 2: '#d2c6e8', 3: '#b4a5d4', 4: '#a99cf0', 5: f'bold {BONE}', 6: f'bold {AMBER}',
-         7: f'bold {VOID}', 8: VOID, 9: f'{BONE}', 10: f'bold {PINK}', 11: f'bold {RED}', 12: f'bold {VOID}'}
+PINK, RED = '#ff3df2', '#ff2e63'
+GREEN, CYAN, BLUE, YELLOW, ORANGE = '#2ee86b', '#00e5ff', '#3d8bff', '#ffd60a', '#ff8c1a'
+RAINBOW = ['#ff3b3b', ORANGE, YELLOW, GREEN, CYAN, BLUE, '#9b5cff', PINK]
+# brain tissue tinted in rainbow bands from left to right: (faint, mid, dense) per band
+TISSUE = [('#3a1020', '#5a1830', '#802040'), ('#3a2410', '#5a3818', '#804e20'), ('#383010', '#585018', '#7a6e20'),
+          ('#103a20', '#185a30', '#208040'), ('#103a40', '#185a60', '#208088'), ('#101e48', '#182e70', '#20409a'),
+          ('#24104a', '#381870', '#50209a')]
+STYLE = {1: '#1c2550', 2: '#2a3670', 3: '#3c4a90', 4: '#6b5cff', 5: 'bold #ffffff', 6: f'bold {AMBER}',
+         7: f'bold {VOID}', 8: VOID, 9: f'{BONE}', 10: f'bold {PINK}', 11: f'bold {RED}', 12: f'bold {YELLOW}'}
 # 1-3 brain tissue by density · 4 bound · 5 firing · 6 senses · 7 goal neuron · 8 ripple · 9 traced
 # 10 pleasure circuits · 11 pain circuits · 12 decisions (higher number wins where they overlap)
 
@@ -134,7 +140,9 @@ class BrainMap(Widget):
                 if (r, c) in over:
                     ch, st = over[(r, c)]
                 else:
-                    ch, st = chars[r, c], STYLE.get(int(code2[r, c]))
+                    k = int(code2[r, c])
+                    ch = chars[r, c]
+                    st = TISSUE[c * len(TISSUE) // w][k - 1] if 1 <= k <= 3 else STYLE.get(k)
                 if st != run_style and run:
                     out.append(''.join(run), run_style)
                     run = []

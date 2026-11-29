@@ -8,6 +8,10 @@ var PORT := 47800          # override with the user arg  port=NNNNN
 const DIRS := [Vector2(1, 0), Vector2(1, 1), Vector2(0, 1), Vector2(-1, 1), Vector2(-1, 0), Vector2(-1, -1), Vector2(0, -1), Vector2(1, -1)]
 const AREA := ["#ff5a5a", "#ffa040", "#ffe040", "#50ff8a", "#40f0ff", "#5aa0ff", "#c090ff"]
 const CAT := {6: "#ff8c1a", 10: "#ff3df2", 11: "#ff2e63", 12: "#ffd60a", 13: "#2ee86b"}
+# real brain regions (FlyWire super classes): optic, central, sensory, visual projection, ascending,
+# descending, sensory ascending, visual centrifugal, motor, endocrine, other
+const REGION_COL := ["#3d6bff", "#19c2b0", "#ffb020", "#8a5cff", "#4cd964", "#ff5a4a", "#9be15d", "#b48cff", "#ff3b3b", "#ff5ad1", "#8a8a96"]
+const REGION_NAME := ["optic lobes", "central brain", "sensory", "visual projection", "ascending", "descending", "sensory ascending", "visual centrifugal", "motor", "endocrine", "other"]
 const INK := "#e9e9ec"       # text
 const DIM := "#86868e"       # secondary text
 const LINE := "#ffffff22"    # hairlines
@@ -47,6 +51,15 @@ var brain_pivot: Node3D
 var brain_rest := PackedColorArray()
 var brain_cat := PackedInt32Array()
 var brain_glow := {}     # neuron index -> glow 0..1
+var brain_lit := PackedColorArray()    # each neuron's colour when it fires
+var brain_cam: Camera3D
+var brain_yaw := 0.0
+var brain_pitch := 0.0
+var brain_zoom := 2.6
+var brain_touched := false
+var brain_mode := false   # B: the brain fills the screen, stimulation controls on the left
+var stim_buttons := {}
+var fly_cam: Camera3D
 
 var ui := {}
 var tool := ""
@@ -346,7 +359,8 @@ func on_init(m: Dictionary) -> void:
     W = int(m["w"])
     H = int(m["h"])
     build_arena()
-    build_brain(m["pos"], m["cat"])
+    build_brain(m["pos"], m["cat"], m["region"])
+    build_stim(m["stim"])
 
 
 func on_events(m: Dictionary) -> void:
@@ -454,7 +468,7 @@ func animate(delta: float) -> void:
         var flutter: bool = float(st["shadow"]) >= 0.0 or int(st["escaped"]) > 0 or hop > 0.0
         for wg in wings:
             wg[0].rotation.x = (sin(Time.get_ticks_msec() * 0.08) * 0.7 * wg[1]) if flutter else 0.08 * wg[1]
-        parts.prob.visible = st["eating"]
+        parts.prob.visible = st["eating"] or st["probing"]
         if st["eating"]:
             parts.prob.scale.y = 1.0 + 0.25 * sin(Time.get_ticks_msec() * 0.02)
         parts.blob.visible = hop <= 0.0
@@ -489,19 +503,22 @@ func animate(delta: float) -> void:
         cam.position = cam.position.lerp(want, clampf(delta * 4.0, 0.0, 1.0))
         cam.look_at(target_c, Vector3.UP)
     if brain_mm != null:
-        brain_pivot.rotation.y = sin(Time.get_ticks_msec() * 0.00035) * 0.55
-        var fade := pow(0.04, delta)
+        var sway := 0.0 if brain_touched else sin(Time.get_ticks_msec() * 0.00035) * 0.5
+        brain_pivot.rotation = Vector3(brain_pitch, brain_yaw + sway, 0.0)
+        brain_cam.position = Vector3(0, 0.08, brain_zoom)
+        brain_cam.look_at(Vector3.ZERO, Vector3.UP)
+        var fade := pow(0.05, delta)
         for i in brain_glow.keys():
             var g: float = brain_glow[i] * fade
-            if g < 0.06:
+            if g < 0.05:
                 brain_mm.set_instance_color(i, brain_rest[i])
                 brain_glow.erase(i)
             else:
                 brain_glow[i] = g
-                var c = brain_cat[i]
-                var lit_col := Color(CAT[c]) if CAT.has(c) else (brain_rest[i] * 2.6)
-                lit_col.a = 1.0
-                brain_mm.set_instance_color(i, brain_rest[i].lerp(lit_col, g))
+                brain_mm.set_instance_color(i, brain_rest[i].lerp(brain_lit[i], g))
+    if fly_cam != null and brain_mode:
+        fly_cam.position = fly.position + Vector3(2.6, 2.2, 2.6)
+        fly_cam.look_at(fly.position + Vector3(0, 0.3, 0), Vector3.UP)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -509,15 +526,25 @@ func _unhandled_input(event: InputEvent) -> void:
         if event.button_index == MOUSE_BUTTON_RIGHT:
             orbiting = event.pressed
         elif event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
-            cam_dist = max(6.0, cam_dist * 0.9)
+            if brain_mode:
+                brain_zoom = max(0.9, brain_zoom * 0.9)
+            else:
+                cam_dist = max(6.0, cam_dist * 0.9)
         elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
-            cam_dist = min(80.0, cam_dist * 1.1)
+            if brain_mode:
+                brain_zoom = min(5.0, brain_zoom * 1.1)
+            else:
+                cam_dist = min(80.0, cam_dist * 1.1)
         elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed and tool != "":
             var hit = Plane(Vector3.UP, 0).intersects_ray(cam.project_ray_origin(event.position), cam.project_ray_normal(event.position))
             if hit != null:
                 send({"cmd": "place", "kind": tool, "x": int(floor(hit.x + W / 2.0)), "y": int(floor(hit.z + H / 2.0))})
     elif event is InputEventMouseMotion and orbiting:
-        if free_cam:
+        if brain_mode:
+            brain_touched = true
+            brain_yaw += event.relative.x * 0.006
+            brain_pitch = clampf(brain_pitch + event.relative.y * 0.006, -1.4, 1.4)
+        elif free_cam:
             look_yaw -= event.relative.x * 0.005
             look_pitch = clampf(look_pitch - event.relative.y * 0.005, -1.5, 1.5)
         else:
@@ -529,6 +556,8 @@ func _unhandled_input(event: InputEvent) -> void:
             send({"cmd": "move", "dx": moves[event.keycode][0], "dy": moves[event.keycode][1]})
         elif event.keycode == KEY_C:
             toggle_free_cam()
+        elif event.keycode == KEY_B:
+            toggle_brain_mode()
         elif event.keycode == KEY_F:
             free_cam = false
             follow = not follow
@@ -537,49 +566,74 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 # ------------------------------------------------------------------ the brain: the only colour
-func build_brain(pos: Array, cats: Array) -> void:
+func build_brain(pos: Array, cats: Array, regions: Array) -> void:
+    # a ghost brain: every neuron a faint point tinted by its real region, added together like light;
+    # firing neurons glow bright in their circuit's colour and fade like calcium imaging
     var vp := SubViewport.new()
-    vp.size = Vector2i(680, 520)
+    vp.size = Vector2i(1280, 900)
     vp.own_world_3d = true
-    vp.transparent_bg = true
     vp.msaa_3d = Viewport.MSAA_4X
     vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
     add_child(vp)
-    var bcam := Camera3D.new()
-    bcam.position = Vector3(0, 0.15, 2.45)
-    bcam.fov = 38
-    vp.add_child(bcam)
-    bcam.look_at(Vector3.ZERO, Vector3.UP)
-    bcam.current = true
+    var env := Environment.new()
+    env.background_mode = Environment.BG_COLOR
+    env.background_color = Color("#050507")
+    env.glow_enabled = true
+    env.glow_intensity = 1.0
+    env.glow_bloom = 0.12
+    var we := WorldEnvironment.new()
+    we.environment = env
+    vp.add_child(we)
+    brain_cam = Camera3D.new()
+    brain_cam.fov = 36
+    vp.add_child(brain_cam)
+    brain_cam.current = true
     brain_pivot = Node3D.new()
     vp.add_child(brain_pivot)
     var n := cats.size()
     brain_mm = MultiMesh.new()
     brain_mm.transform_format = MultiMesh.TRANSFORM_3D
     brain_mm.use_colors = true
-    brain_mm.mesh = box(Vector3(0.011, 0.011, 0.011))
+    brain_mm.mesh = box(Vector3(0.008, 0.008, 0.008))
     brain_mm.instance_count = n
     brain_rest.resize(n)
+    brain_lit.resize(n)
     brain_cat.resize(n)
     for i in range(n):
-        var x: float = pos[i * 3]
-        var y: float = pos[i * 3 + 1]
-        var z: float = pos[i * 3 + 2]
-        brain_mm.set_instance_transform(i, Transform3D(Basis(), Vector3(x, -y, z)))
-        var band := clampi(int((x + 1.0) * 0.5 * AREA.size()), 0, AREA.size() - 1)
-        var rest := Color(AREA[band]) * 0.38
+        brain_mm.set_instance_transform(i, Transform3D(Basis(), Vector3(pos[i * 3], -float(pos[i * 3 + 1]), pos[i * 3 + 2])))
+        var rc := Color(REGION_COL[int(regions[i])])
+        var rest := rc * 0.075
         rest.a = 1.0
         brain_rest[i] = rest
-        brain_cat[i] = int(cats[i])
+        var c := int(cats[i])
+        brain_cat[i] = c
+        var lit := Color(CAT[c]) if CAT.has(c) else rc.lightened(0.45)
+        lit.a = 1.0
+        brain_lit[i] = lit
         brain_mm.set_instance_color(i, rest)
     var mmi := MultiMeshInstance3D.new()
     mmi.multimesh = brain_mm
     var m := StandardMaterial3D.new()
     m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
     m.vertex_color_use_as_albedo = true
+    m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+    m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
     mmi.material_override = m
     brain_pivot.add_child(mmi)
     ui.brain_view.texture = vp.get_texture()
+    ui.big_brain.texture = vp.get_texture()
+    # a small live camera on the fly, shown inside Brain mode
+    var fvp := SubViewport.new()
+    fvp.size = Vector2i(600, 400)
+    fvp.world_3d = get_viewport().world_3d
+    fvp.msaa_3d = Viewport.MSAA_4X
+    fvp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+    add_child(fvp)
+    fly_cam = Camera3D.new()
+    fly_cam.fov = 45
+    fvp.add_child(fly_cam)
+    fly_cam.current = true
+    ui.fly_view.texture = fvp.get_texture()
 
 
 # ------------------------------------------------------------------ UI: quiet, monochrome
@@ -683,7 +737,18 @@ func build_ui() -> void:
     var lbox := VBoxContainer.new()
     lbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
     lbox.add_theme_constant_override("separation", 4)
-    scroll.add_child(lbox)
+    var holder := VBoxContainer.new()
+    holder.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    scroll.add_child(holder)
+    holder.add_child(lbox)
+    ui.lbox = lbox
+    ui.sbox = VBoxContainer.new()
+    ui.sbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    ui.sbox.add_theme_constant_override("separation", 4)
+    ui.sbox.visible = false
+    holder.add_child(ui.sbox)
+    lbox.add_child(button("Brain mode   (B)", func(): toggle_brain_mode()))
+    lbox.add_child(spacer(8))
     lbox.add_child(caps("Interact"))
     var actions := [["Give sugar", "sugar"], ["Give salt", "salt"], ["Give water", "water"], ["Give bitter poison", "bitter"],
                     ["Scare once", "scare"], ["Keep scaring", "keep"], ["Cover its mouth", "mouth"], ["Glass in front of food", "glass"],
@@ -721,16 +786,54 @@ func build_ui() -> void:
     root.add_child(right)
     var rbox := VBoxContainer.new()
     rbox.add_theme_constant_override("separation", 6)
-    right.add_child(rbox)
+    var rscroll := ScrollContainer.new()
+    rscroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+    right.add_child(rscroll)
+    rbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    rscroll.add_child(rbox)
     rbox.add_child(caps("Its brain, live"))
     ui.brain_view = TextureRect.new()
     ui.brain_view.custom_minimum_size = Vector2(312, 240)
     ui.brain_view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
     ui.brain_view.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
     rbox.add_child(ui.brain_view)
+    # Brain mode: the brain fills the centre, with a live view of the fly in the corner
+    ui.big_brain = TextureRect.new()
+    ui.big_brain.position = Vector2(274, 96)
+    ui.big_brain.size = Vector2(942, 648)
+    ui.big_brain.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+    ui.big_brain.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+    ui.big_brain.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    ui.big_brain.visible = false
+    root.add_child(ui.big_brain)
+    ui.big_note = label("right-drag to turn the brain   ·   wheel to zoom   ·   B to go back", DIM, 11)
+    ui.big_note.position = Vector2(290, 104)
+    ui.big_note.visible = false
+    root.add_child(ui.big_note)
+    ui.big_legend = rich(11)
+    ui.big_legend.position = Vector2(290, 124)
+    ui.big_legend.size = Vector2(900, 40)
+    ui.big_legend.visible = false
+    var regions_txt := ""
+    for k in [0, 1, 2, 3, 5]:
+        regions_txt += "[color=%s]●[/color] %s    " % [REGION_COL[k], REGION_NAME[k]]
+    ui.big_legend.text = regions_txt + "\n[color=#ff3df2]●[/color] pleasure    [color=#ff2e63]●[/color] pain    [color=#ff8c1a]●[/color] senses    [color=#2ee86b]●[/color] memory    [color=#ffd60a]●[/color] decisions   (when firing)"
+    root.add_child(ui.big_legend)
+    ui.fly_frame = PanelContainer.new()
+    ui.fly_frame.add_theme_stylebox_override("panel", flat("#0c0c10", LINE, 3, 2))
+    ui.fly_frame.position = Vector2(288, 540)
+    ui.fly_frame.size = Vector2(304, 204)
+    ui.fly_frame.visible = false
+    root.add_child(ui.fly_frame)
+    ui.fly_view = TextureRect.new()
+    ui.fly_view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+    ui.fly_view.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+    ui.fly_view.custom_minimum_size = Vector2(300, 200)
+    ui.fly_frame.add_child(ui.fly_view)
     var legend := rich(11)
     legend.text = "[color=#ff3df2]●[/color] pleasure   [color=#ff2e63]●[/color] pain   [color=#ff8c1a]●[/color] senses   [color=#2ee86b]●[/color] memory   [color=#ffd60a]●[/color] decisions"
     rbox.add_child(legend)
+    ui.small_legend = legend
     rbox.add_child(spacer(8))
     rbox.add_child(caps("Missions"))
     ui.missions = rich(12)
@@ -739,6 +842,11 @@ func build_ui() -> void:
     rbox.add_child(caps("What it has learned"))
     ui.memory = rich(12)
     rbox.add_child(ui.memory)
+    rbox.add_child(spacer(6))
+    rbox.add_child(caps("Brain events"))
+    ui.log = rich(11)
+    ui.log.add_theme_color_override("default_color", Color("#a4a4ac"))
+    rbox.add_child(ui.log)
     # bottom: five quiet meters and one line of explanation
     var bottom := glass_panel()
     bottom.position = Vector2(274, 760)
@@ -810,6 +918,48 @@ func spacer(h: float) -> Control:
     return c
 
 
+func build_stim(groups: Array) -> void:
+    var sb: VBoxContainer = ui.sbox
+    sb.add_child(button("Back to the fly   (B)", func(): toggle_brain_mode()))
+    sb.add_child(spacer(8))
+    sb.add_child(caps("Stimulate its brain"))
+    sb.add_child(label("Switch real neuron groups on, or silence\nthem, and watch what spreads and what\nthe fly does. This is optogenetics.", DIM, 11))
+    var section := ""
+    for grp in groups:
+        var key: String = grp[0]
+        if grp[2] != section:
+            section = grp[2]
+            sb.add_child(spacer(6))
+            sb.add_child(caps(section))
+        sb.add_child(label(grp[1], INK, 12))
+        var row := HBoxContainer.new()
+        var on_b := button("activate", func(): send({"cmd": "stim", "name": key, "mode": "on"}))
+        var off_b := button("silence", func(): send({"cmd": "stim", "name": key, "mode": "silenced"}))
+        on_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+        off_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+        row.add_child(on_b)
+        row.add_child(off_b)
+        sb.add_child(row)
+        stim_buttons[key] = [on_b, off_b]
+
+
+func toggle_brain_mode() -> void:
+    brain_mode = not brain_mode
+    ui.big_brain.visible = brain_mode
+    ui.big_note.visible = brain_mode
+    ui.big_legend.visible = brain_mode
+    ui.fly_frame.visible = brain_mode
+    ui.lbox.visible = not brain_mode
+    ui.sbox.visible = brain_mode
+    ui.brain_view.visible = not brain_mode          # the big brain replaces the small one
+    ui.small_legend.visible = not brain_mode
+
+
+func set_active(b: Button, active: bool) -> void:
+    b.add_theme_stylebox_override("normal", flat("#f2f2f4" if active else "#00000000", "#ffffff" if active else LINE, 3, 7))
+    b.add_theme_color_override("font_color", Color("#0b0b0e" if active else INK))
+
+
 func toggle_free_cam() -> void:
     free_cam = not free_cam
     if free_cam:                     # start from where the camera is now
@@ -864,11 +1014,29 @@ func update_ui(m: Dictionary) -> void:
     var teach: Array = m["teach"]
     mem += "[color=%s]teaching: %s[/color]" % [DIM, "reward dopamine" if teach[0] > 0 else ("punishment dopamine" if teach[1] > 0 else "none")]
     ui.memory.text = mem
+    ui.log.text = "\n".join(m["log"])
+    var stims: Dictionary = m["stims"]
+    for k in stim_buttons.keys():
+        set_active(stim_buttons[k][0], stims.get(k, "off") == "on")
+        set_active(stim_buttons[k][1], stims.get(k, "off") == "silenced")
 
 
 # ------------------------------------------------------------------ automated screenshot test
 func run_test(delta: float) -> void:
     test_t += delta
+    if "brainmode" in OS.get_cmdline_user_args():
+        if test_t - delta < 1.0 and test_t >= 1.0:
+            toggle_brain_mode()
+            send({"cmd": "stim", "name": "sugar_n", "mode": "on"})
+            send({"cmd": "stim", "name": "fruity_n", "mode": "on"})
+        if test_t - delta < 4.0 and test_t >= 4.0 and test_shots.size() > 0:
+            get_viewport().get_texture().get_image().save_png(test_shots[0])
+            send({"cmd": "stim", "name": "gf", "mode": "on"})
+        if test_t - delta < 5.2 and test_t >= 5.2 and test_shots.size() > 1:
+            get_viewport().get_texture().get_image().save_png(test_shots[1])
+        if test_t >= 5.5:
+            get_tree().quit()
+        return
     if "freecam" in OS.get_cmdline_user_args():       # free camera: press C, hold W for 2 s, screenshot
         var key := InputEventKey.new()
         key.keycode = KEY_W

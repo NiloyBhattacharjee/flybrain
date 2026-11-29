@@ -27,6 +27,9 @@ var cam_pitch := 0.62
 var cam_dist := 24.0
 var orbiting := false
 var follow := true       # F toggles between following the fly and the whole arena
+var free_cam := false    # C: free roam camera (WASD move, Q/E down/up, Shift fast, right-drag look)
+var look_yaw := 0.0
+var look_pitch := 0.0
 var arena: Node3D
 var fly: Node3D
 var parts := {}
@@ -464,11 +467,27 @@ func animate(delta: float) -> void:
             shadow_disc.scale = Vector3(r, 1, r)
             shadow_disc.material_override.albedo_color.a = 0.25 + 0.45 * loom
             bird.position = Vector3(fly.position.x - 2.0 + 2.0 * loom, 10.0 - 8.0 * loom, fly.position.z)
-    var target_c := Vector3(fly.position.x, 0.3, fly.position.z) if follow else Vector3.ZERO
-    var d := cam_dist * (0.42 if follow else 1.35)
-    var want := target_c + Vector3(sin(cam_yaw) * cos(cam_pitch), sin(cam_pitch), cos(cam_yaw) * cos(cam_pitch)) * d
-    cam.position = cam.position.lerp(want, clampf(delta * 4.0, 0.0, 1.0))
-    cam.look_at(target_c, Vector3.UP)
+    if free_cam:                                       # free roam: fly the camera anywhere
+        var move := Vector3.ZERO
+        var fwd := Vector3(-sin(look_yaw), 0.0, -cos(look_yaw))     # walk across the ground, like most games
+        var side := Vector3(cos(look_yaw), 0.0, -sin(look_yaw))
+        if Input.is_key_pressed(KEY_W): move += fwd
+        if Input.is_key_pressed(KEY_S): move -= fwd
+        if Input.is_key_pressed(KEY_A): move -= side
+        if Input.is_key_pressed(KEY_D): move += side
+        if Input.is_key_pressed(KEY_E): move += Vector3.UP
+        if Input.is_key_pressed(KEY_Q): move -= Vector3.UP
+        var speed := 24.0 if Input.is_key_pressed(KEY_SHIFT) else 8.0
+        if move.length() > 0.0:
+            cam.position += move.normalized() * speed * delta
+        cam.position.y = maxf(cam.position.y, 0.35)       # glide along the floor, never through it
+        cam.rotation = Vector3(look_pitch, look_yaw, 0.0)
+    else:
+        var target_c := Vector3(fly.position.x, 0.3, fly.position.z) if follow else Vector3.ZERO
+        var d := cam_dist * (0.42 if follow else 1.35)
+        var want := target_c + Vector3(sin(cam_yaw) * cos(cam_pitch), sin(cam_pitch), cos(cam_yaw) * cos(cam_pitch)) * d
+        cam.position = cam.position.lerp(want, clampf(delta * 4.0, 0.0, 1.0))
+        cam.look_at(target_c, Vector3.UP)
     if brain_mm != null:
         brain_pivot.rotation.y = sin(Time.get_ticks_msec() * 0.00035) * 0.55
         var fade := pow(0.04, delta)
@@ -498,13 +517,20 @@ func _unhandled_input(event: InputEvent) -> void:
             if hit != null:
                 send({"cmd": "place", "kind": tool, "x": int(floor(hit.x + W / 2.0)), "y": int(floor(hit.z + H / 2.0))})
     elif event is InputEventMouseMotion and orbiting:
-        cam_yaw -= event.relative.x * 0.006
-        cam_pitch = clampf(cam_pitch + event.relative.y * 0.006, 0.15, 1.5)
+        if free_cam:
+            look_yaw -= event.relative.x * 0.005
+            look_pitch = clampf(look_pitch - event.relative.y * 0.005, -1.5, 1.5)
+        else:
+            cam_yaw -= event.relative.x * 0.006
+            cam_pitch = clampf(cam_pitch + event.relative.y * 0.006, 0.15, 1.5)
     elif event is InputEventKey and event.pressed and not event.echo:
         var moves := {KEY_UP: [0, -1], KEY_DOWN: [0, 1], KEY_LEFT: [-1, 0], KEY_RIGHT: [1, 0]}
         if moves.has(event.keycode):
             send({"cmd": "move", "dx": moves[event.keycode][0], "dy": moves[event.keycode][1]})
+        elif event.keycode == KEY_C:
+            toggle_free_cam()
         elif event.keycode == KEY_F:
+            free_cam = false
             follow = not follow
         elif event.keycode == KEY_SPACE:
             send({"cmd": "action", "name": "pause"})
@@ -685,7 +711,9 @@ func build_ui() -> void:
     lbox.add_child(button("Walk on / off", func(): send({"cmd": "action", "name": "walk"})))
     lbox.add_child(button("Speed", func(): send({"cmd": "action", "name": "speed"})))
     lbox.add_child(spacer(6))
-    lbox.add_child(label("right-drag  orbit\nwheel  zoom\nF  follow / overview\narrows  move it\nspace  pause", DIM, 11))
+    lbox.add_child(button("Free camera", func(): toggle_free_cam()))
+    lbox.add_child(spacer(6))
+    lbox.add_child(label("right-drag  orbit / look\nwheel  zoom\nC  free camera: WASD, Q/E, Shift\nF  follow / overview\narrows  move the fly\nspace  pause", DIM, 11))
     # right: the brain (the only colour), then missions and memory
     var right := glass_panel()
     right.position = Vector2(1236, 96)
@@ -782,6 +810,14 @@ func spacer(h: float) -> Control:
     return c
 
 
+func toggle_free_cam() -> void:
+    free_cam = not free_cam
+    if free_cam:                     # start from where the camera is now
+        look_yaw = cam.rotation.y
+        look_pitch = clampf(cam.rotation.x, -0.45, 0.0)   # level out to a comfortable view
+        cam.position.y = clampf(cam.position.y, 1.5, 6.0)
+
+
 func pick_tool(kind: String) -> void:
     tool = "" if tool == kind else kind
     for k in tool_buttons.keys():
@@ -833,6 +869,22 @@ func update_ui(m: Dictionary) -> void:
 # ------------------------------------------------------------------ automated screenshot test
 func run_test(delta: float) -> void:
     test_t += delta
+    if "freecam" in OS.get_cmdline_user_args():       # free camera: press C, hold W for 2 s, screenshot
+        var key := InputEventKey.new()
+        key.keycode = KEY_W
+        if test_t - delta < 1.0 and test_t >= 1.0:
+            toggle_free_cam()
+            key.pressed = true
+            Input.parse_input_event(key)
+        if test_t - delta < 3.0 and test_t >= 3.0:
+            key.pressed = false
+            Input.parse_input_event(key)
+            print("free camera moved to ", cam.position)
+        if test_t >= 3.5:
+            if test_shots.size() > 0:
+                get_viewport().get_texture().get_image().save_png(test_shots[0])
+            get_tree().quit()
+        return
     var steps := [[1.0, {"cmd": "action", "name": "sugar"}], [9.0, {"cmd": "action", "name": "scare"}]]
     for s in steps:
         if test_t - delta < s[0] and test_t >= s[0]:

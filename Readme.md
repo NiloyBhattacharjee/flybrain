@@ -71,15 +71,15 @@ py -3.11 -m venv .venv
 ```
 Brian2 2.9 crashes with NumPy 2.4, hence the pin. Loading the connectome takes 1-2 minutes.
 
-# Possession (puzzle game on the real brain)
+# Fly Brain Lab
 ```
-.venv\Scripts\python possession.py           # full-screen terminal game, optional level number
-.venv\Scripts\python possession.py --check   # every level solvable, none won by doing nothing
+.venv\Scripts\python fly.py      # the app
+.venv\Scripts\python lab.py      # tests the world rules (no brain needed)
 ```
-Everything is a button; keys too: F5 whisper · w/b/t on a highlighted row · F2 hint.
+Give the fly sugar, salt, bitter poison or water, scare it with a shadow, cover its mouth, or put
+glass in front of its food, and watch its real brain decide: **EAT?** (feeding neuron MN9) and
+**RUN?** (escape neuron DNp01, the giant fiber). Taste, touch and looming-vision neurons are driven
+by what it senses; the brain runs live in 50 ms chunks (slow motion). Smell is left out: any odor
+input sets off a runaway in the antennal lobe in this model.
 
-**Fly Lab** (top bar): move the fly with the arrow keys, place sugar, salt, bitter, water and glass,
-send a shadow, block its mouth, or pick a ready-made scenario. Its senses drive the real taste,
-touch and looming neurons and the brain runs live; feeding (MN9) and escape (giant fiber DNp01)
-are its decisions. `python lab.py` tests the world rules. Smell is left out: any odor input sets
-off a runaway in the antennal lobe in this model.
+The earlier puzzle game is kept at git tag `puzzle-version`.

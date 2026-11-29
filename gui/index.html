@@ -1,0 +1,491 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Possession</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IM+Fell+English:ital@0;1&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+/* Layout: one-screen instrument. The fly's brain fills the left; the right column is the séance: level, queue, search, readout. */
+:root{
+  --ink:#0c0a08; --panel:#14110e; --raised:#1b1713; --line:#2d2620; --bone:#e9dfc9; --dim:#8a7f6c;
+  --void:#9b7bff; --void-deep:#4b3a8f; --amber:#e0a246; --blood:#d0614d;
+  --display:"IM Fell English", Georgia, "Times New Roman", serif;
+  --mono:"IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--ink);color:var(--bone);font:13px/1.5 var(--mono)}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--void);outline-offset:2px}
+.app{height:100%;display:grid;grid-template-rows:auto 1fr;min-height:0}
+
+/* header */
+header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 22px;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:baseline;gap:14px}
+.brand h1{margin:0;font:400 28px/1 var(--display);letter-spacing:.01em}
+.brand h1 em{color:var(--void)}
+.brand span{color:var(--dim);font-size:11px;letter-spacing:.14em;text-transform:uppercase}
+.track{display:flex;gap:6px;align-items:center}
+.node{width:30px;height:30px;border:1px solid var(--line);background:var(--panel);display:grid;place-items:center;font-size:11px;color:var(--dim);position:relative}
+.node.open{color:var(--bone);border-color:#4a4036}
+.node.done{color:var(--amber);border-color:var(--amber)}
+.node.cur{background:var(--void);color:var(--ink);border-color:var(--void);font-weight:600}
+.node:disabled{cursor:not-allowed;opacity:.45}
+.stars{color:var(--amber);font-size:12px;margin-left:10px;font-variant-numeric:tabular-nums}
+
+/* main */
+main{display:grid;grid-template-columns:minmax(0,1fr) 430px;min-height:0}
+.stage{position:relative;min-height:0;overflow:hidden;background:radial-gradient(ellipse at 50% 45%,#16120e 0%,var(--ink) 70%)}
+#brain{position:absolute;inset:0;width:100%;height:100%;display:block}
+.stage::after{content:"";position:absolute;inset:0;pointer-events:none;
+  background:repeating-linear-gradient(to bottom,rgba(0,0,0,.14) 0 1px,transparent 1px 3px),radial-gradient(ellipse at center,transparent 50%,rgba(0,0,0,.6) 100%)}
+.legend{position:absolute;left:22px;bottom:18px;display:flex;gap:16px;flex-wrap:wrap;color:var(--dim);font-size:11px;z-index:2}
+.legend i{display:inline-block;width:8px;height:8px;margin-right:6px;vertical-align:middle}
+.stage-cap{position:absolute;left:22px;top:18px;z-index:2;max-width:46ch}
+.stage-cap .big{font:italic 400 22px/1.2 var(--display);color:var(--bone)}
+.stage-cap .small{color:var(--dim);font-size:11px;margin-top:4px}
+.stage.shake{animation:shake .5s}
+@keyframes shake{20%{transform:translate(-6px,2px)}40%{transform:translate(5px,-3px)}60%{transform:translate(-4px,1px)}80%{transform:translate(3px,-1px)}}
+.flash{position:absolute;inset:0;background:var(--blood);opacity:0;pointer-events:none;z-index:1;transition:opacity 1.2s}
+.flash.on{opacity:.18;transition:none}
+
+/* side column */
+aside{border-left:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;min-height:0}
+.scroll{overflow-y:auto;min-height:0;flex:1;display:flex;flex-direction:column}
+section{padding:18px 20px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:10px}
+.eyebrow{color:var(--dim);font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;display:flex;justify-content:space-between;gap:8px}
+.lvname{font:italic 400 30px/1.05 var(--display);margin:0;text-wrap:balance}
+.story{margin:0;color:var(--bone);opacity:.88;font-size:12.5px}
+.goal{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.goal b{font-weight:600;color:var(--void)}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);padding:3px 8px;font-size:11.5px;background:var(--raised)}
+.chip.will{border-color:#5a4524;color:var(--amber)}
+.chip.wake{border-color:var(--amber);color:var(--amber)}
+.chip.bind{border-color:var(--void);color:var(--void)}
+.chip button{border:0;background:none;padding:0 0 0 2px;color:inherit;opacity:.7}
+.chip button:hover{opacity:1}
+.dots{display:flex;gap:5px}
+.dots i{width:9px;height:9px;border:1px solid var(--void);display:block}
+.dots i.full{background:var(--void)}
+.rules{color:var(--dim);font-size:11.5px}
+.queue{display:flex;flex-wrap:wrap;gap:6px;min-height:26px;align-items:center}
+.queue .empty{color:var(--dim);font-size:11.5px}
+.whisper{border:1px solid var(--void);background:linear-gradient(180deg,#2a2150,#1c1636);padding:13px 14px;font-size:13px;letter-spacing:.14em;text-transform:uppercase;font-weight:600;display:flex;justify-content:space-between;align-items:center}
+.whisper:hover:not(:disabled){background:linear-gradient(180deg,#33296a,#221a44)}
+.whisper:disabled{opacity:.5;cursor:wait}
+.whisper small{font-weight:400;letter-spacing:.04em;text-transform:none;color:var(--dim)}
+.row2{display:flex;gap:8px}
+.ghost{border:1px solid var(--line);background:none;padding:6px 10px;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--dim)}
+.ghost:hover{color:var(--bone);border-color:#4a4036}
+.hint{color:var(--void);font-size:12px;border-left:2px solid var(--void);padding-left:10px;margin:0}
+
+/* search */
+.search{display:flex;gap:8px}
+.search input{flex:1;min-width:0;background:var(--ink);border:1px solid var(--line);color:var(--bone);padding:9px 10px;font:inherit}
+.sugg{display:flex;flex-wrap:wrap;gap:6px}
+.sugg button{border:1px dashed var(--line);background:none;padding:2px 8px;font-size:11px;color:var(--dim)}
+.sugg button:hover{color:var(--bone)}
+.list{display:flex;flex-direction:column;max-height:230px;overflow-y:auto;border:1px solid var(--line)}
+.item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--line)}
+.item:last-child{border-bottom:0}
+.item .nm{font-weight:500;overflow-wrap:anywhere}
+.item .rl{color:var(--dim);font-size:11px}
+.acts{display:flex;gap:4px}
+.acts button{border:1px solid var(--line);background:var(--raised);font-size:10.5px;padding:3px 6px;letter-spacing:.06em;text-transform:uppercase}
+.acts .w:hover{border-color:var(--amber);color:var(--amber)}
+.acts .b:hover{border-color:var(--void);color:var(--void)}
+.acts .t:hover{border-color:var(--bone)}
+
+/* readout */
+.meter{position:relative;height:12px;background:var(--ink);border:1px solid var(--line)}
+.meter .fill{position:absolute;left:0;top:0;bottom:0;background:var(--amber);transition:width .6s}
+.meter .fill.ok{background:var(--void)}
+.meter .mark{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--bone)}
+.value{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.value .num{font:400 34px/1 var(--display);font-variant-numeric:tabular-nums}
+.value .num.ok{color:var(--void)}
+.value .num.no{color:var(--amber)}
+table{width:100%;border-collapse:collapse;font-size:11.5px;font-variant-numeric:tabular-nums}
+th{color:var(--dim);font-weight:400;text-align:left;padding:3px 4px;font-size:10.5px;letter-spacing:.1em;text-transform:uppercase}
+td{padding:4px;border-top:1px solid var(--line)}
+td.r{text-align:right}
+tr.click{cursor:pointer}
+tr.click:hover td{background:var(--raised)}
+tr.target td{color:var(--void);font-weight:600}
+.sign-p{color:var(--amber)} .sign-n{color:var(--void)}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.cols h4{margin:0 0 4px;font-weight:400;color:var(--dim);font-size:10.5px;letter-spacing:.12em;text-transform:uppercase}
+.muted{color:var(--dim);font-size:11.5px;margin:0}
+
+/* overlays */
+.toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:var(--raised);border:1px solid var(--blood);color:var(--bone);padding:10px 16px;z-index:20;max-width:90vw}
+.veil{position:fixed;inset:0;background:rgba(6,5,4,.82);display:grid;place-items:center;z-index:30;padding:20px}
+.card{background:var(--panel);border:1px solid var(--void);padding:30px 34px;max-width:520px;display:flex;flex-direction:column;gap:14px;text-align:center}
+.card h2{margin:0;font:italic 400 40px/1.05 var(--display);color:var(--void)}
+.card p{margin:0;color:var(--bone);opacity:.9}
+.card .big-stars{font-size:28px;color:var(--amber);letter-spacing:.2em}
+.card .go{border:1px solid var(--void);background:var(--void);color:var(--ink);padding:11px 18px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;align-self:center}
+.loading{position:fixed;inset:0;display:grid;place-items:center;background:var(--ink);z-index:40;font:italic 22px var(--display);color:var(--dim)}
+
+@media (max-width:980px){
+  html,body{height:auto}
+  .app{height:auto}
+  main{grid-template-columns:minmax(0,1fr)}
+  .stage{height:62vh}
+  aside{border-left:0;border-top:1px solid var(--line)}
+  header{flex-wrap:wrap}
+}
+@media (prefers-reduced-motion:reduce){.stage.shake{animation:none}}
+</style>
+</head>
+<body>
+<div class="loading" id="loading">Something stirs…</div>
+<div class="app">
+  <header>
+    <div class="brand"><h1>Possession</h1><span>Possession · a real fly brain</span></div>
+    <div class="track" id="track"></div>
+  </header>
+  <main>
+    <div class="stage" id="stage">
+      <canvas id="brain" aria-label="Map of every neuron in the fly brain"></canvas>
+      <div class="flash" id="flash"></div>
+      <div class="stage-cap"><div class="big" id="capBig">It does not know you are here.</div><div class="small" id="capSmall"></div></div>
+      <div class="legend">
+        <span><i style="background:var(--bone)"></i>firing</span>
+        <span><i style="background:var(--amber)"></i>woken by you or its senses</span>
+        <span><i style="background:var(--void)"></i>goal neuron</span>
+        <span><i style="border:1px solid var(--void)"></i>bound</span>
+        <span id="count"></span>
+      </div>
+    </div>
+    <aside>
+      <div class="scroll">
+        <section>
+          <div class="eyebrow"><span id="lvNum"></span><span id="lvPar"></span></div>
+          <h2 class="lvname" id="lvName"></h2>
+          <p class="story" id="lvStory"></p>
+          <div class="goal"><span>goal</span><b id="lvGoal"></b><div class="dots" id="dots"></div></div>
+          <div class="queue" id="will"></div>
+          <div class="rules" id="lvRules"></div>
+        </section>
+        <section>
+          <div class="eyebrow"><span>your whisper</span><span id="qcount"></span></div>
+          <div class="queue" id="queue"></div>
+          <button class="whisper" id="go" type="button"><span>Whisper</span><small id="goSmall"></small></button>
+          <div class="row2">
+            <button class="ghost" id="hintBtn" type="button">Hint</button>
+            <button class="ghost" id="clearBtn" type="button">Clear</button>
+            <button class="ghost" id="skipBtn" type="button">Skip level</button>
+          </div>
+          <p class="hint" id="hint" hidden></p>
+        </section>
+        <section>
+          <div class="eyebrow"><span>find a neuron type</span><span id="nres"></span></div>
+          <form class="search" id="searchForm"><input id="q" type="text" placeholder="name or role, e.g. bitter" autocomplete="off"><button class="ghost" type="submit">Find</button></form>
+          <div class="sugg" id="sugg"></div>
+          <div class="list" id="list"></div>
+        </section>
+        <section id="readout">
+          <div class="eyebrow"><span id="roTitle">readout</span><span id="roSub"></span></div>
+          <div id="roBody"><p class="muted">Queue a neuron type and whisper. The brain runs for 300 ms, twice, and whatever fires shows up here and on the map.</p></div>
+        </section>
+      </div>
+    </aside>
+  </main>
+</div>
+<div id="overlay"></div>
+
+<script>
+(() => {
+const $ = id => document.getElementById(id);
+const css = getComputedStyle(document.documentElement);
+const C = n => css.getPropertyValue(n).trim();
+const COL = { bone: C('--bone'), dim: C('--dim'), void: C('--void'), amber: C('--amber'), blood: C('--blood') };
+const SUGG = ['gustatory', 'sugar', 'bitter', 'MN9', 'descending', 'ingestion'];
+
+const S = { levels: [], n: 0, pos: null, aspect: 2, lv: 0, wake: [], bind: [], left: 0, busy: false,
+            stars: {}, hintI: 0, act: null, glow: null, cat: null, marks: { target: [], wake: [], bind: [] }, traceIdx: [] };
+
+const load = () => { try { return JSON.parse(localStorage.getItem('possession') || '{}'); } catch { return {}; } };
+const save = () => { try { localStorage.setItem('possession', JSON.stringify({ stars: S.stars, lv: S.lv })); } catch {} };
+const api = async (path, body) => {
+  const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || 'Request failed');
+  return j;
+};
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function toast(msg) {
+  const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg;
+  document.body.append(t); setTimeout(() => t.remove(), 3200);
+}
+
+// ---------- brain map ----------
+const cv = $('brain'), ctx = cv.getContext('2d');
+let base = null, fit = { s: 1, ox: 0, oy: 0 }, dpr = 1;
+function layout() {
+  dpr = Math.min(2, devicePixelRatio || 1);
+  cv.width = Math.max(1, cv.clientWidth * dpr); cv.height = Math.max(1, cv.clientHeight * dpr);
+  const w = cv.width, h = cv.height, bw = 1000, bh = 1000 / S.aspect, pad = 40 * dpr;
+  fit.s = Math.min((w - 2 * pad) / bw, (h - 2 * pad - 40 * dpr) / bh);
+  fit.ox = (w - bw * fit.s) / 2; fit.oy = (h - bh * fit.s) / 2 + 14 * dpr;
+  if (!S.pos) return;
+  base = document.createElement('canvas'); base.width = w; base.height = h;
+  const b = base.getContext('2d');
+  b.fillStyle = COL.bone; b.globalAlpha = 0.13;
+  const p = S.pos, sz = Math.max(1, 1.1 * dpr);
+  for (let i = 0; i < p.length; i += 2) b.fillRect(fit.ox + p[i] * fit.s, fit.oy + p[i + 1] * fit.s, sz, sz);
+}
+new ResizeObserver(layout).observe(cv);
+const X = i => fit.ox + S.pos[2 * i] * fit.s, Y = i => fit.oy + S.pos[2 * i + 1] * fit.s;
+function centroid(ix) {
+  let x = 0, y = 0; for (const i of ix) { x += X(i); y += Y(i); }
+  return [x / ix.length, y / ix.length];
+}
+function label(ix, text, color, dy) {
+  if (!ix.length) return;
+  const [x, y] = centroid(ix);
+  ctx.strokeStyle = color; ctx.fillStyle = color; ctx.globalAlpha = 0.9; ctx.lineWidth = dpr;
+  ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 24 * dpr, y + dy * dpr); ctx.stroke();
+  ctx.font = `${12 * dpr}px "IBM Plex Mono", monospace`;
+  ctx.fillText(text, x + 28 * dpr, y + (dy + 4) * dpr);
+}
+let ripple = 0, last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  if (base) ctx.drawImage(base, 0, 0);
+  // traced type: faint outline of its neurons
+  if (S.traceIdx.length) {
+    ctx.fillStyle = COL.bone; ctx.globalAlpha = 0.35;
+    for (const i of S.traceIdx) ctx.fillRect(X(i) - dpr, Y(i) - dpr, 2 * dpr, 2 * dpr);
+  }
+  // bound neurons: hollow violet squares
+  ctx.globalAlpha = 0.8; ctx.strokeStyle = COL.void; ctx.lineWidth = dpr;
+  for (const i of S.marks.bind) ctx.strokeRect(X(i) - 2.5 * dpr, Y(i) - 2.5 * dpr, 5 * dpr, 5 * dpr);
+  // activity: each firing neuron flickers at its measured rate
+  if (S.act) {
+    ctx.globalCompositeOperation = 'lighter';
+    const { idx, hz } = S.act, g = S.glow, cat = S.cat;
+    for (let k = 0; k < idx.length; k++) {
+      g[k] = Math.random() < hz[k] * dt ? 1 : g[k] * 0.86;
+    }
+    const pass = (c, color, size) => {
+      ctx.fillStyle = color;
+      for (let k = 0; k < idx.length; k++) {
+        if (cat[k] !== c || g[k] < 0.04) continue;
+        ctx.globalAlpha = g[k];
+        const s = size * dpr * (0.6 + 0.6 * g[k]);
+        ctx.fillRect(X(idx[k]) - s / 2, Y(idx[k]) - s / 2, s, s);
+      }
+    };
+    pass(0, COL.bone, 2.6); pass(1, COL.amber, 3.2); pass(2, COL.void, 6);
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  // goal neurons always marked
+  ctx.globalAlpha = 0.9; ctx.strokeStyle = COL.void;
+  for (const i of S.marks.target) { ctx.beginPath(); ctx.arc(X(i), Y(i), 7 * dpr, 0, Math.PI * 2); ctx.stroke(); }
+  const lv = S.levels[S.lv];
+  if (lv && lv.kind !== 'firing') label(S.marks.target, lv.kind, COL.void, -22);
+  const willSet = new Set(lv ? lv.will : []);
+  for (const t of S.wake.concat(lv ? lv.will : [])) if (S.groupIdx[t]) label(S.groupIdx[t], (willSet.has(t) ? 'its ' : '') + t, COL.amber, 18);
+  for (const t of S.bind) if (S.groupIdx[t]) label(S.groupIdx[t], 'bound ' + t, COL.void, 30);
+  // waiting ripple
+  if (S.busy) {
+    ripple = (ripple + dt * 0.9) % 1;
+    const src = S.marks.wake.length ? S.marks.wake : S.marks.target;
+    const [x, y] = src.length ? centroid(src) : [cv.width / 2, cv.height / 2];
+    for (let r = 0; r < 3; r++) {
+      const p = (ripple + r / 3) % 1;
+      ctx.globalAlpha = (1 - p) * 0.5; ctx.strokeStyle = COL.void; ctx.lineWidth = 1.5 * dpr;
+      ctx.beginPath(); ctx.arc(x, y, p * 260 * dpr, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+  requestAnimationFrame(frame);
+}
+
+// ---------- UI ----------
+S.groupIdx = {};   // type -> neuron indices, filled from trace/whisper responses
+function track() {
+  const t = $('track'); t.textContent = '';
+  const unlocked = Math.max(0, ...Object.keys(S.stars).map(Number).map(k => k + 1), S.lv);
+  S.levels.forEach((lv, i) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'node' + (i <= unlocked ? ' open' : '') + (S.stars[i] ? ' done' : '') + (i === S.lv ? ' cur' : '');
+    b.textContent = i + 1; b.title = lv.name; b.disabled = i > unlocked;
+    b.onclick = () => startLevel(i);
+    t.append(b);
+  });
+  const total = Object.values(S.stars).reduce((a, b) => a + b, 0);
+  const s = document.createElement('span'); s.className = 'stars'; s.textContent = `★ ${total} / ${3 * S.levels.length}`;
+  t.append(s);
+}
+async function startLevel(i) {
+  S.lv = i; S.wake = []; S.bind = []; S.hintI = 0; S.left = S.levels[i].whispers; S.act = null; S.traceIdx = [];
+  const lv = S.levels[i];
+  $('lvNum').textContent = `Level ${i + 1} of ${S.levels.length}`;
+  $('lvPar').textContent = `par ${lv.par}`;
+  $('lvName').textContent = lv.name;
+  $('lvStory').textContent = lv.story;
+  $('lvGoal').textContent = lv.goal;
+  $('lvRules').textContent = `wake up to ${lv.max_wake} type${lv.max_wake === 1 ? '' : 's'} · bind up to ${lv.max_bind} type${lv.max_bind === 1 ? '' : 's'}`;
+  $('will').innerHTML = lv.will.length ? '<span class="muted">its own senses, always on:</span> ' + lv.will.map(t => `<span class="chip will">${esc(t)}</span>`).join(' ') : '';
+  $('hint').hidden = true;
+  $('capBig').textContent = 'It does not know you are here.';
+  $('capSmall').textContent = `${S.n.toLocaleString()} neurons, each placed where it sits in a real fly's brain.`;
+  $('roTitle').textContent = 'readout'; $('roSub').textContent = '';
+  $('roBody').innerHTML = '<p class="muted">Queue a neuron type and whisper. The brain runs for 300 ms, twice, and whatever fires shows up here and on the map.</p>';
+  S.marks = { target: [], wake: [], bind: [] };
+  if (lv.kind !== 'firing') { const t = await api('/api/trace?t=' + encodeURIComponent(lv.kind)); S.marks.target = t.idx; S.groupIdx[t.type] = t.idx; }
+  for (const w of lv.will) { const t = await api('/api/trace?t=' + encodeURIComponent(w)); S.groupIdx[t.type] = t.idx; }
+  save(); track(); renderQueue();
+}
+function renderQueue() {
+  const q = $('queue');
+  const chips = S.wake.map(t => `<span class="chip wake">wake ${esc(t)}<button type="button" data-drop="${esc(t)}" aria-label="remove">×</button></span>`)
+    .concat(S.bind.map(t => `<span class="chip bind">bind ${esc(t)}<button type="button" data-drop="${esc(t)}" aria-label="remove">×</button></span>`));
+  q.innerHTML = chips.join('') || '<span class="empty">Nothing queued. Whispering now runs the brain with only its own senses.</span>';
+  $('dots').innerHTML = Array.from({ length: S.levels[S.lv].whispers }, (_, i) => `<i class="${i < S.left ? 'full' : ''}"></i>`).join('');
+  $('goSmall').textContent = `${S.left} left`;
+  $('qcount').textContent = `${S.wake.length} wake · ${S.bind.length} bind`;
+  $('go').disabled = S.busy;
+}
+$('queue').addEventListener('click', e => {
+  const t = e.target.dataset.drop; if (!t) return;
+  S.wake = S.wake.filter(x => x !== t); S.bind = S.bind.filter(x => x !== t); renderQueue();
+});
+async function queue(kind, type) {
+  const wake = kind === 'wake' ? [...S.wake, type] : S.wake, bind = kind === 'bind' ? [...S.bind, type] : S.bind;
+  if (S.wake.includes(type) || S.bind.includes(type)) return;
+  const r = await api('/api/check', { level: S.lv, wake, bind });
+  if (r.error) return toast(r.error);
+  const canon = r.canonical[r.canonical.length - 1];
+  if (kind === 'wake') S.wake.push(canon); else S.bind.push(canon);
+  if (!S.groupIdx[canon]) { const t = await api('/api/trace?t=' + encodeURIComponent(canon)); S.groupIdx[canon] = t.idx; }
+  renderQueue();
+}
+async function search(q) {
+  $('q').value = q;
+  const rows = await api('/api/catalog?q=' + encodeURIComponent(q));
+  $('nres').textContent = rows.length >= 60 ? 'first 60' : `${rows.length} found`;
+  $('list').innerHTML = rows.map(r => `<div class="item"><div><div class="nm">${esc(r.type)}</div><div class="rl">${esc(r.role || '—')} · ${r.n} neuron${r.n === 1 ? '' : 's'}</div></div>
+    <div class="acts"><button class="w" type="button" data-act="wake" data-t="${esc(r.type)}">wake</button><button class="b" type="button" data-act="bind" data-t="${esc(r.type)}">bind</button><button class="t" type="button" data-act="trace" data-t="${esc(r.type)}">trace</button></div></div>`).join('')
+    || '<div class="item"><span class="rl">Nothing matches. Try a role like gustatory or descending.</span></div>';
+}
+$('list').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const { act, t } = b.dataset;
+  act === 'trace' ? trace(t) : queue(act, t).catch(err => toast(err.message));
+});
+$('searchForm').addEventListener('submit', e => { e.preventDefault(); search($('q').value.trim()).catch(err => toast(err.message)); });
+$('sugg').innerHTML = SUGG.map(s => `<button type="button">${s}</button>`).join('');
+$('sugg').addEventListener('click', e => { if (e.target.tagName === 'BUTTON') search(e.target.textContent); });
+
+async function trace(type) {
+  const t = await api('/api/trace?t=' + encodeURIComponent(type));
+  S.groupIdx[t.type] = t.idx; S.traceIdx = t.idx;
+  const rows = list => list.map(r => `<tr class="click" data-t="${esc(r.type)}"><td>${esc(r.type)}</td><td class="r">${r.syn}</td><td class="${r.sign === '+' ? 'sign-p' : 'sign-n'}">${r.sign === '+' ? '+' : '−'}</td></tr>`).join('');
+  $('roTitle').textContent = `trace · ${t.type}`;
+  $('roSub').textContent = `${t.role || 'unlabeled role'} · ${t.n} neuron${t.n === 1 ? '' : 's'}`;
+  $('roBody').innerHTML = `<div class="cols"><div><h4>talks to</h4><table><tr><th>type</th><th class="r">syn</th><th></th></tr>${rows(t.down)}</table></div>
+    <div><h4>hears from</h4><table><tr><th>type</th><th class="r">syn</th><th></th></tr>${rows(t.up)}</table></div></div>
+    <p class="muted" style="margin-top:8px">+ excites, − silences. syn is the synapse count. Click a row to trace it. Its neurons are outlined on the map.</p>
+    <div class="acts" style="margin-top:8px"><button class="w" type="button" data-act="wake" data-t="${esc(t.type)}">wake ${esc(t.type)}</button><button class="b" type="button" data-act="bind" data-t="${esc(t.type)}">bind ${esc(t.type)}</button></div>`;
+}
+$('roBody').addEventListener('click', e => {
+  const b = e.target.closest('button[data-act]');
+  if (b) return queue(b.dataset.act, b.dataset.t).catch(err => toast(err.message));
+  const tr = e.target.closest('tr[data-t]');
+  if (tr) trace(tr.dataset.t).catch(err => toast(err.message));
+});
+
+async function whisper() {
+  if (S.busy) return;
+  S.busy = true; renderQueue();
+  $('capBig').textContent = 'You whisper.';
+  $('capSmall').textContent = `Running ${S.n.toLocaleString()} neurons for 300 ms, twice…`;
+  try {
+    const r = await api('/api/whisper', { level: S.lv, wake: S.wake, bind: S.bind });
+    S.left--;
+    S.marks = r.marks;
+    S.act = { idx: Int32Array.from(r.active.idx), hz: Float32Array.from(r.active.hz) };
+    S.glow = new Float32Array(r.active.idx.length);
+    const tg = new Set(r.marks.target), wk = new Set(r.marks.wake);
+    S.cat = Uint8Array.from(r.active.idx, i => tg.has(i) ? 2 : wk.has(i) ? 1 : 0);
+    S.traceIdx = [];
+    showResult(r);
+    if (r.seizure) {
+      $('stage').classList.remove('shake'); void $('stage').offsetWidth; $('stage').classList.add('shake');
+      $('flash').classList.add('on'); setTimeout(() => $('flash').classList.remove('on'), 60);
+    }
+    if (r.met) setTimeout(win, 2500);
+    else if (S.left <= 0) setTimeout(lose, 2500);
+  } catch (err) { toast(err.message); }
+  S.busy = false; renderQueue();
+}
+function showResult(r) {
+  const lv = S.levels[S.lv];
+  const scale = lv.kind === 'firing' ? 10000 : Math.max(100, r.value * 1.2, lv.threshold * 2);
+  $('count').textContent = `${r.firing.toLocaleString()} of ${S.n.toLocaleString()} fired`;
+  $('capBig').textContent = r.seizure ? `It convulses. ${r.firing.toLocaleString()} neurons fire at once.` : r.met ? 'It obeys.' : r.firing ? 'It stirs.' : 'Nothing answers.';
+  $('capSmall').textContent = `Flicker shows each neuron's measured firing rate.`;
+  $('roTitle').textContent = 'readout';
+  $('roSub').textContent = `${r.firing.toLocaleString()} neurons fired`;
+  const unit = lv.kind === 'firing' ? 'neurons firing' : `${lv.kind} Hz`;
+  $('roBody').innerHTML = `<div class="value"><span class="num ${r.met ? 'ok' : 'no'}">${r.value.toLocaleString(undefined, { maximumFractionDigits: 1 })}</span><span class="muted">${esc(unit)} · goal ${esc(lv.goal)}</span></div>
+    <div class="meter"><div class="fill ${r.met ? 'ok' : ''}" style="width:${Math.min(100, r.value / scale * 100)}%"></div><div class="mark" style="left:${Math.min(100, lv.threshold / scale * 100)}%"></div></div>
+    <table style="margin-top:10px"><tr><th>responding type</th><th>role</th><th class="r">Hz</th><th class="r">firing</th></tr>
+    ${r.responders.map(x => `<tr class="click ${x.type === lv.kind ? 'target' : ''}" data-t="${esc(x.type)}"><td>${esc(x.type)}</td><td>${esc(x.role)}</td><td class="r">${x.hz.toFixed(0)}</td><td class="r">${esc(x.frac)}</td></tr>`).join('')}</table>
+    <p class="muted" style="margin-top:6px">Click a row to trace it.</p>`;
+}
+function win() {
+  const lv = S.levels[S.lv], used = lv.whispers - S.left;
+  const s = used <= lv.par ? 3 : used <= lv.par + 2 ? 2 : 1;
+  S.stars[S.lv] = Math.max(S.stars[S.lv] || 0, s); save(); track();
+  const last = S.lv === S.levels.length - 1;
+  const total = Object.values(S.stars).reduce((a, b) => a + b, 0);
+  modal(`<h2>It obeys.</h2><div class="big-stars">${'★'.repeat(s)}${'☆'.repeat(3 - s)}</div>
+    <p>${used} whisper${used === 1 ? '' : 's'} · par ${lv.par}</p>
+    ${last ? `<p>It no longer knows which wants are its own. ${total} of ${3 * S.levels.length} stars.</p>` : ''}
+    <button class="go" type="button" id="next">${last ? 'Begin again' : 'Next'}</button>`, () => startLevel(last ? 0 : S.lv + 1));
+}
+function lose() {
+  modal(`<h2>It slips away.</h2><p>You ran out of whispers. It wanders off, and you wait for it to come back.</p>
+    <button class="go" type="button" id="next">Try again</button>`, () => startLevel(S.lv));
+}
+function modal(html, onGo) {
+  const o = $('overlay'); o.innerHTML = `<div class="veil"><div class="card">${html}</div></div>`;
+  $('next').focus();
+  $('next').onclick = () => { o.innerHTML = ''; onGo(); };
+}
+$('go').onclick = whisper;
+$('clearBtn').onclick = () => { S.wake = []; S.bind = []; renderQueue(); };
+$('skipBtn').onclick = () => startLevel(Math.min(S.levels.length - 1, S.lv + 1));
+$('hintBtn').onclick = () => {
+  const h = S.levels[S.lv].hints; $('hint').hidden = false;
+  $('hint').textContent = h[Math.min(S.hintI++, h.length - 1)];
+};
+
+(async () => {
+  try {
+    const init = await api('/api/init');
+    Object.assign(S, { levels: init.levels, n: init.n, pos: init.pos, aspect: init.aspect });
+    const saved = load(); S.stars = saved.stars || {};
+    layout();
+    await startLevel(Math.min(saved.lv || 0, S.levels.length - 1));
+    search('gustatory');
+    $('loading').remove();
+    requestAnimationFrame(frame);
+    if (location.hash === '#demo') { await startLevel(0); await queue('wake', 'LB3c'); await whisper(); }
+  } catch (err) {
+    $('loading').textContent = 'The brain server is not answering. Start it with: python gui.py';
+  }
+})();
+})();
+</script>
+</body>
+</html>

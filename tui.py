@@ -17,6 +17,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widget import Widget
 from textual.widgets import Button, DataTable, Footer, Input, LoadingIndicator, Static
+from textual.worker import get_current_worker
 
 import possession as G
 from brain import Brain                      # import on the main thread: brian2 installs a SIGINT handler on import
@@ -481,7 +482,16 @@ class PossessionApp(App):
             tab.add_row(Text(t, style='bold'), Text(role or '—', style=DIM), str(n), key=t)
 
     def trace(self, t):
-        down, up = self.brain.trace(t, 10)
+        self.query_one('#rotitle', Static).update(f'TRACE  ·  {t}  [{DIM}]following its wiring…[/]')
+        self.trace_worker(t)
+
+    @work(thread=True, exclusive=True, group='trace')
+    def trace_worker(self, t):
+        down, up = self.brain.trace(t, 10)           # scans 15M synapses: keep it off the UI thread
+        if not get_current_worker().is_cancelled:
+            self.call_from_thread(self.show_trace, t, down, up)
+
+    def show_trace(self, t, down, up):
         m = self.query_one(BrainMap)
         m.traced = self.idx([t])
         self.query_one('#rotitle', Static).update(f'TRACE  ·  {t}')

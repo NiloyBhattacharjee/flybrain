@@ -1,0 +1,70 @@
+"""Run the brain in its own process so the screen and the fly never wait on it.
+
+Brian2's simulation holds Python's global lock while it computes, which starves the UI's timers
+when both share a process. RemoteBrain has the same live_* methods as Brain; the 15 million
+synapses live only in the child process.
+"""
+import multiprocessing as mp
+
+import numpy as np
+
+from brain import Atlas
+
+
+def _serve(conn):
+    from brian2.utils.logger import BrianLogger
+    BrianLogger.log_level_error()
+    from brain import Brain
+    b = Brain()
+    conn.send('ready')
+    while True:
+        cmd, *args = conn.recv()
+        if cmd == 'start':
+            b.live_start(*args)
+            conn.send('ok')
+        elif cmd == 'step':
+            r = b.live_step(*args)
+            idx = np.flatnonzero(r)
+            conn.send((idx.astype(np.int32), r[idx].astype(np.float32)))   # only firing neurons cross over
+        elif cmd == 'stop':
+            b.live_stop()
+            conn.send('ok')
+        elif cmd == 'quit':
+            return
+
+
+class RemoteBrain(Atlas):
+    def __init__(self):
+        super().__init__()
+        ctx = mp.get_context('spawn')
+        self.conn, child = ctx.Pipe()
+        self.proc = ctx.Process(target=_serve, args=(child,), daemon=True)
+        self.proc.start()
+
+    def wait_ready(self):
+        msg = self.conn.recv()
+        assert msg == 'ready', msg
+
+    def live_start(self, types):
+        self.conn.send(('start', types))
+        self.conn.recv()
+
+    def live_step(self, rates, ms_run=50):
+        self.conn.send(('step', rates, ms_run))
+        idx, vals = self.conn.recv()
+        out = np.zeros(self.n)
+        out[idx] = vals
+        return out
+
+    def live_stop(self):
+        self.conn.send(('stop',))
+        self.conn.recv()
+
+    def close(self):
+        try:
+            self.conn.send(('quit',))
+        except OSError:
+            pass
+        self.proc.join(timeout=2)
+        if self.proc.is_alive():
+            self.proc.kill()

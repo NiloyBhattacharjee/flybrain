@@ -87,6 +87,10 @@ Give it sugar, salt, water or bitter poison, scare it once or keep scaring it, c
 put glass in front of its food, draw rocks/glass/food on the floor, or pick a scene (obstacle
 course, pain zone, constant threat, glass maze, mixed buffet).
 
+The brain runs in its own process (brainproc.py) so the window and the fly's walking never wait
+on it; the fly walks between brain updates (Speed button: slow / normal / fast) and pauses whenever
+it touches something new or bumps into something, so its brain gets to react.
+
 **Pleasure / pain**: we can't ask a fly what it feels. valence.py finds the neurons that fire only
 for good tastes (420) and only for bitter (78) or a looming threat (820); the meters show how lit
 those are. The dopamine reward/punishment cells (PAM/PPL1) aren't used: in this model taste only

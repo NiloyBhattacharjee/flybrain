@@ -12,12 +12,10 @@ from textual.screen import Screen
 from textual import on, work
 from textual.widgets import Button, LoadingIndicator, Static
 
-from brain import Brain                      # import on the main thread: brian2 installs a SIGINT handler on import
-from brian2.utils.logger import BrianLogger
+from brainproc import RemoteBrain            # the brain runs in its own process, so the screen never waits on it
 from brainmap import VOID, AMBER, BONE, DIM, BLOOD
 from lab import LabScreen
 
-BrianLogger.log_level_error()                # keep brian's warnings off the screen
 
 INTRO = f"""This is a real fruit fly's brain: [b]138,639 neurons[/], each one wired exactly as in a real fly.
 
@@ -103,6 +101,7 @@ class FlyApp(App):
     #t_erase {{ background: #d0d4f0; color: #0b1026; }}
     #walk {{ background: #3d8bff; color: #ffffff; }}
     #walk {{ margin-top: 1; }}
+    #speed {{ background: #ffd60a; color: #1a1500; }}
     #center {{ width: 1fr; background: #0b1026; }}
     #arena {{ border: heavy #2ee86b; background: #0b1026; }}
     #decide {{ height: 5; }}
@@ -138,8 +137,9 @@ class FlyApp(App):
 
     @work(thread=True)
     def load(self):
-        brain = Brain()
+        brain = RemoteBrain()
         xy = brain.positions()
+        brain.wait_ready()
         self.call_from_thread(self.loaded, brain, xy)
 
     def loaded(self, brain, xy):
@@ -149,4 +149,7 @@ class FlyApp(App):
 
 if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-    FlyApp().run()
+    app = FlyApp()
+    app.run()
+    if app.brain:
+        app.brain.close()

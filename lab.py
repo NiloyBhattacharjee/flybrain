@@ -44,6 +44,7 @@ CHUNK_MS = 50
 FEED_HZ, ESCAPE_HZ, TOUCH_HZ, PAIN_AVOID = 20, 60, 30, 0.25
 STIM_HZ = 150
 HIST = 26
+SPEEDS = [('slow', 0.3), ('normal', 0.12), ('fast', 0.05)]   # seconds per walking step
 DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
 
 
@@ -60,7 +61,9 @@ class World:
         self.fly = (self.w // 2, self.h // 2)
         self.heading = 0           # index into DIRS
         self.walking = True
-        self.trail = deque(maxlen=14)
+        self.trail = deque(maxlen=24)
+        self.free_to_walk = True   # False while the brain is handling something (food, a bump, pain)
+        self.hold = 0              # brain updates to stay put after touching something new
         self.mouth_blocked = False
         self.shadow = None         # chunks since the shadow appeared, or None
         self.keep_scaring = False
@@ -88,6 +91,7 @@ class World:
         for p in [self.fly] + self.around():
             if not self.blocked(*p) and p not in self.items:
                 self.items[p] = [kind, 20]
+                self.taste_pause()
                 return True
         return False
 
@@ -169,6 +173,7 @@ class World:
         if run_hz >= ESCAPE_HZ and self.shadow is not None:
             self.jump()
             self.doing = 'jumped away (escape)'
+            self.free_to_walk = True
             return events + ['escape']
         food_here = [p for p in [self.fly] + self.around() if p in self.items and self.items[p][0] != 'bitter']
         self.eating = eat_hz >= FEED_HZ and bool(food_here) and not self.mouth_blocked
@@ -180,13 +185,20 @@ class World:
                 del self.items[p]
                 events.append('finished')
             self.doing = 'eating'
+            self.free_to_walk = False
             return events
         if eat_hz >= FEED_HZ and food_here:
             self.doing = 'trying to eat (mouth covered)'
+            self.free_to_walk = False
             return events
         if not self.walking:
             self.doing = 'standing still'
             return events
+        if self.hold and self.contact():
+            self.hold -= 1             # still tasting: give its brain a moment to decide
+            return events
+        self.hold = 0
+        self.free_to_walk = True
         if pain >= PAIN_AVOID and 'bitter' in self.contact():
             self.flee_bitter()
             self.doing = 'turning away from pain'
@@ -195,8 +207,26 @@ class World:
             self.back_off()
             self.doing = 'backing off an obstacle'
             return events + ['bump']
-        self.wander()
+        if self.doing not in ('walking',) and not self.contact():
+            self.doing = 'walking'
         return events
+
+    def step(self):
+        """One walking step between brain updates. It stops on anything new so the brain can react."""
+        if not (self.walking and self.free_to_walk) or self.escaped:
+            return False
+        before = set(self.contact())
+        self.wander()
+        if self.doing == 'bumped into something':
+            self.free_to_walk = False
+        elif set(self.contact()) - before:
+            self.taste_pause()
+            self.doing = f'stopping: its feet touch {" and ".join(sorted(set(self.contact()) - before))}'
+        return True
+
+    def taste_pause(self):
+        self.free_to_walk = False
+        self.hold = 4
 
     def wander(self):
         if random.random() < 0.2:
@@ -375,7 +405,7 @@ class LabScreen(Screen):
     BINDINGS = [
         Binding('up', 'move(0,-1)', 'Move fly', priority=True), Binding('down', 'move(0,1)', show=False, priority=True),
         Binding('left', 'move(-1,0)', show=False, priority=True), Binding('right', 'move(1,0)', show=False, priority=True),
-        Binding('w', 'walk', 'Walk on/off'), Binding('space', 'pause', 'Pause'), Binding('ctrl+q', 'app.quit', 'Quit'),
+        Binding('w', 'walk', 'Walk on/off'), Binding('f', 'speed', 'Speed'), Binding('space', 'pause', 'Pause'), Binding('ctrl+q', 'app.quit', 'Quit'),
     ]
     SENSES = [('sugar', ['LB3c'], AMBER), ('bitter', BITTER, RED), ('salt', ['LB3d'], YELLOW),
               ('water', ['LB3a'], BLUE), ('touch', TOUCH, CYAN), ('shadow', ['LPLC2'], VOID)]
@@ -415,6 +445,7 @@ class LabScreen(Screen):
                     for key, label in TOOLS[3:]:
                         yield Button(label, id=f't_{key}', classes='tool')
                 yield Button('Walks on its own: ON  (w)', id='walk', classes='act ctl')
+                yield Button('Speed: normal  (f)', id='speed', classes='act ctl')
             with Vertical(id='center'):
                 yield Arena(self.world, id='arena')
                 with Horizontal(id='decide'):
@@ -445,7 +476,19 @@ class LabScreen(Screen):
         self.query_one('#hurt').border_subtitle = 'bad-only circuits'
         self.paint_boxes(0, 0)
         self.query_one('#why', Static).update(f'[{DIM}]{self.scene_note}[/]')
+        self.speed = 1
+        self.walker = self.set_interval(SPEEDS[self.speed][1], self.walk_step)
         self.run_brain()
+
+    def walk_step(self):
+        if not self.paused and self.world.step():
+            self.query_one(Arena).refresh()
+
+    def action_speed(self):
+        self.speed = (self.speed + 1) % len(SPEEDS)
+        self.walker.stop()
+        self.walker = self.set_interval(SPEEDS[self.speed][1], self.walk_step)
+        self.query_one('#speed', Button).label = f'Speed: {SPEEDS[self.speed][0]}  (f)'
 
     # ---- live loop: what it senses -> 50 ms of brain -> what it does
     @work(thread=True, exclusive=True, group='lab')
@@ -551,6 +594,8 @@ class LabScreen(Screen):
             return self.action_pause()
         if bid == 'walk':
             return self.action_walk()
+        if bid == 'speed':
+            return self.action_speed()
         if kind == 'a':
             if key in FOOD:
                 if not w.give(key):
@@ -613,8 +658,8 @@ def check():
     w.reset()
     for p in w.around():
         w.place(*p, 'rock')
-    w.react(0, 0)
-    assert w.doing == 'bumped into something' and 'BM_Ant' in w.senses(), 'a rock stops it and it feels the bump'
+    w.step()
+    assert w.doing == 'bumped into something' and 'BM_Ant' in w.senses() and not w.step(), 'a rock stops it, it feels the bump and waits for its brain'
     before = w.heading
     w.react(0, 0, touch_hz=150)
     assert w.doing == 'backing off an obstacle' and w.heading != before, 'touch neurons firing -> back off and turn'
@@ -637,8 +682,15 @@ def check():
         scares += (w.shadow == 0)
     assert scares >= 3, 'keep scaring: the shadow keeps coming back'
     w.reset()
-    moved = sum(w.react(0, 0) == [] and w.doing == 'walking' for _ in range(5))
+    moved = sum(w.step() and w.doing == 'walking' for _ in range(5))
     assert moved >= 3 and len(w.trail) >= 3, 'it walks on its own and leaves a trail'
+    w.reset()
+    w.fly, w.heading = (5, 5), 0
+    w.items[(7, 5)] = ['sugar', 20]
+    w.step()
+    assert not w.free_to_walk and 'sugar' in w.contact(), 'it stops when its feet reach food'
+    w.react(eat_hz=80, run_hz=0)
+    assert w.eating, 'then its brain decides to eat'
     for name in SCENE_NOTE:
         w.scene(name)
         assert not w.blocked(*w.fly), f'scene {name}: fly starts on open floor'

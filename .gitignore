@@ -1,3 +1,4 @@
 __pycache__.venv/
 results/local/
 .claude/settings.local.json
+.possession_save.json

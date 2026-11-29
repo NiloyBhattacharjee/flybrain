@@ -104,6 +104,14 @@ class Brain:
             out.append([(x, self.role.get(x, ''), int(r.syn), '+' if r.sign >= 0 else '−') for x, r in g.iterrows()])
         return out                                               # [downstream, upstream]
 
+    def positions(self):
+        """Front view of every neuron (x right, y down), long side scaled to 1000. Returns (x, y, width/height)."""
+        a = (pd.read_csv(ANN, sep='\t', usecols=['root_id', 'pos_x', 'pos_y'], dtype={'root_id': 'int64'})
+             .drop_duplicates('root_id').set_index('root_id').reindex(self.ids))
+        x, y = a.pos_x.fillna(a.pos_x.median()).to_numpy(), a.pos_y.fillna(a.pos_y.median()).to_numpy()
+        span = max(x.max() - x.min(), y.max() - y.min())
+        return (x - x.min()) / span * 1000, (y - y.min()) / span * 1000, float((x.max() - x.min()) / (y.max() - y.min()))
+
     def catalog(self, word=''):
         """Types whose name or role contains `word`: [(type, role, n neurons)]."""
         w = word.lower()

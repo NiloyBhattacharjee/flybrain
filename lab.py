@@ -91,7 +91,7 @@ class World:
 
     # ---- the buttons and the drawing tools
     def give(self, kind):
-        for p in [self.fly] + self.around():
+        for p in self.around() + [self.fly]:          # beside it first, so you can see it
             if not self.blocked(*p) and p not in self.items:
                 self.items[p] = [kind, FOOD_UNITS]
                 self.taste_pause()
@@ -338,40 +338,23 @@ class Arena(Widget):
             self.refresh()
 
     def sprite(self):
-        """The fly drawn over the cells around it: {cell: (text, style, background or None)}.
-        Body on its own cell; head with big red eyes ahead; striped abdomen behind; wings behind
-        to each side; legs to each side. Parts only cover free floor, never food, glass or rocks."""
+        """The fly as one small cell: an arrow-shaped body pointing where it walks, plus a mark for
+        what it is doing. Returns {cell: (text, style, background or None)}."""
         w = self.world
-        fx, fy = w.fly
-        dx, dy = DIRS[w.heading]
-        px, py = -dy, dx                                  # perpendicular to the heading
-        parts = {}
-
-        def put(x, y, text, style, bg=None, over=False):
-            p = (x, y)
-            if 0 <= x < w.w and 0 <= y < w.h and (over or not (p in w.items or p in w.glass or p in w.rocks)):
-                parts[p] = (text, style, bg)
-
-        flutter = w.escaped or w.shadow is not None
-        wing = '▒▒' if (flutter and self.frame % 2) else '░░'
-        legs = '╱╲' if w.steps % 2 else '╲╱'
-        put(fx - dx + px, fy - dy + py, wing, 'bold #9fdcff')
-        put(fx - dx - px, fy - dy - py, wing, 'bold #9fdcff')
-        put(fx - dx, fy - dy, '▚▞', 'bold #ffd60a', '#5a3a00')        # striped abdomen
-        put(fx + px, fy + py, legs, '#c8ccff')
-        put(fx - px, fy - py, legs, '#c8ccff')
-        put(fx + dx, fy + dy, '●■' if w.mouth_blocked else '●●', 'bold #ff3b3b')   # big red compound eyes
-        if w.eating:                                                  # proboscis on the food, pulsing
-            put(fx + dx, fy + dy, '◆◆' if self.frame % 2 else '◇◇', f'bold {AMBER}', '#7a3d00', over=True)
+        arrow = '▶◢▼◣◀◤▲◥'[w.heading]
         mood = ('#7a3d00' if w.eating else '#6a0060' if self.mood > 0.25 else
-                '#70001e' if self.mood < -0.25 else '#3a4266' if w.mouth_blocked else '#5a3a14')
+                '#70001e' if self.mood < -0.25 else '#3a4266' if w.mouth_blocked else None)
         if w.escaped:
-            for ex, ey in ((1, 1), (-1, 1), (1, -1), (-1, -1), (2, 0), (-2, 0)):
-                put(fx + ex, fy + ey, '**', f'bold {PINK}')
-            put(fx, fy, '██', f'bold {VOID}', '#2a1a6a', over=True)
+            return {w.fly: ('**', f'bold {PINK}', '#2a1a6a')}
+        if w.eating:
+            mark, colour = ('◆' if self.frame % 2 else '◇'), AMBER
+        elif w.mouth_blocked:
+            mark, colour = '■', '#ff3b3b'
+        elif w.shadow is not None:
+            mark, colour = ('~' if self.frame % 2 else '≈'), '#9fdcff'
         else:
-            put(fx, fy, '██', 'bold #d08a3a', mood, over=True)          # body (thorax)
-        return parts
+            mark, colour = ('·' if w.steps % 2 else ' '), '#c8ccff'
+        return {w.fly: (f'[bold #ffb347]{arrow}[/][bold {colour}]{mark}[/]', '', mood)}
 
     def render(self):
         w = self.world
@@ -394,7 +377,7 @@ class Arena(Widget):
                 p = (x, y)
                 if p in sprite:
                     text, style, own_bg = sprite[p]
-                    out.append(text, f'{style} on {own_bg or bg}')
+                    out.append_text(Text.from_markup(text, style=f'{style} on {own_bg or bg}'.strip()))
                 elif p in w.rocks:
                     out.append('██', '#8a93c8 on #2a3060')
                 elif p in w.glass:

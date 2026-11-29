@@ -390,6 +390,8 @@ func sync_things(m: Dictionary) -> void:
         want["glass:%d:%d" % [int(g[0]), int(g[1])]] = g
     for r in m["rocks"]:
         want["rock:%d:%d" % [int(r[0]), int(r[1])]] = r
+    for t in m["temps"]:
+        want["temp:%d:%d:%s" % [int(t[0]), int(t[1]), t[2]]] = t
     for key in nodes.keys():
         if not want.has(key):
             nodes[key].queue_free()
@@ -414,6 +416,16 @@ func make_thing(key: String, v: Array) -> Node3D:
         var top := mesh_node(box(Vector3(1.0, 0.01, 1.0)), mat("#ffffff", 0.3, 0.0, 0.25, 0.0, true))
         top.position.y = 1.0
         root.add_child(top)
+    elif key.begins_with("temp:"):
+        var hot: bool = v[2] == "heat"
+        var col := "#ff7a2e" if hot else "#7fc8ff"
+        var core := mesh_node(cyl(0.22, 0.28, 0.12), mat(col, 0.4, 0.0, 1.0, 1.4))
+        core.position.y = 0.06
+        root.add_child(core)
+        for k in range(3):                                   # rings showing how far it reaches
+            var ring := mesh_node(cyl(1.2 + k * 1.3, 1.2 + k * 1.3, 0.004), mat(col, 1.0, 0.0, 0.05 - k * 0.012, 0.0, true))
+            ring.position.y = 0.01 + k * 0.002
+            root.add_child(ring)
     elif key.begins_with("rock:"):
         var r := mesh_node(sphere(0.5, 10), mat("#1f1f24", 0.95))
         r.scale = Vector3(1.0, 0.7, 0.9)
@@ -775,7 +787,7 @@ func build_ui() -> void:
     lbox.add_child(spacer(10))
     lbox.add_child(caps("Place  (pick, then click the floor)"))
     var tools := HFlowContainer.new()
-    for kind in ["rock", "glass", "sugar", "bitter", "erase"]:
+    for kind in ["rock", "glass", "sugar", "bitter", "heat", "cold", "erase"]:
         var k: String = kind
         var tb := button(kind, func(): pick_tool(k))
         tb.custom_minimum_size = Vector2(62, 0)
@@ -1160,6 +1172,9 @@ func run_test(delta: float) -> void:
             get_tree().quit()
         return
     var steps := [[1.0, {"cmd": "action", "name": "sugar"}], [9.0, {"cmd": "action", "name": "scare"}]]
+    if "heatlamp" in OS.get_cmdline_user_args() and test_t - delta < 1.5 and test_t >= 1.5 and not st.is_empty():
+        send({"cmd": "place", "kind": "heat", "x": int(st["fly"][0]) + 3, "y": int(st["fly"][1]) - 2})
+        send({"cmd": "place", "kind": "cold", "x": int(st["fly"][0]) - 4, "y": int(st["fly"][1]) + 2})
     for s in steps:
         if test_t - delta < s[0] and test_t >= s[0]:
             send(s[1])

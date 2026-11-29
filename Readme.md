@@ -154,3 +154,12 @@ MN9 and the escape neuron (giant fiber). Silenced neurons cannot fire and their 
 The brain's own commands now act directly: an active escape neuron makes the fly jump with no threat, an
 active feeding command makes it reach out its proboscis even with no food. A brain-events feed logs
 what happens. New missions: Remote control, Phantom taste, Implant a memory.
+
+**More of the brain**: stimulate heat, cold, moist and dry air sensors, hearing and wind/gravity (Johnston
+organ), photoreceptors, and CO2, geosmin, cVA and acid smell receptors. Walking command neurons drive the
+fly: MDN walks it backward, DNp09 forward, the left or right DNa02 steers. Hunger rises over time and falls
+as it eats; a starved fly's sugar neurons respond more and its bitter ones less (Inagaki 2012, 2014).
+"Commands to its body" shows the descending neurons live. Click any neuron in Brain mode to see its type,
+region, chemical, firing rate and strongest partners, and silence that one cell. Place heat lamps and cold
+spots on the floor: the antenna facing them feels it more. Limits: few natural senses reach the walking
+commands (no ventral nerve cord, no body feedback), and temperature is sensed but does not move the legs.

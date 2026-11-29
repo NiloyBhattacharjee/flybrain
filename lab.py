@@ -56,10 +56,13 @@ FRUSTRATE_BLOCKED, FRUSTRATE_BUMP, CALM_EATING, CALM_DECAY = 0.012, 0.08, 0.03, 
 GIVE_UP_AT, GIVE_UP_FOR = 0.8, 80       # gives up at 80% and ignores food for 4 s
 ATTENTION_LOSS = 0.6                    # at 100% frustration its taste input is cut by 60%
 STIM_HZ = 150
+# heat lamps and cold spots: felt by the antenna's temperature receptors, more on the side facing them
+TEMP_TYPES = {'heat': ['TRN_VP2'], 'cold': ['TRN_VP3a', 'TRN_VP3b']}
+TEMP_RANGE = 4.0                                                      # fall-off in cells
 # hunger: starved flies' sugar neurons respond more and their bitter neurons less (Inagaki et al. 2012, 2014)
-HUNGER_START, HUNGER_RISE, HUNGER_PER_BITE = 0.7, 0.0004, 0.008     # per 50 ms; 0 -> 1 in about 2 minutes
+HUNGER_START, HUNGER_RISE, HUNGER_PER_BITE = 0.7, 0.0004, 0.005     # per 50 ms; 0 -> 1 in about 2 minutes
 # descending command neurons that drive walking (Bidaye et al. 2014, 2020; Rayshubskiy et al. 2020)
-CMD_HZ, TURN_HZ, TURN_GAIN = 30, 15, 1 / 160     # MDN/DNp09 firing to walk; DNa02 left-right difference to steer
+CMD_HZ, TURN_HZ, TURN_GAIN = 30, 60, 1 / 320   # weak left-only DNa02 drive from smells is a model quirk     # MDN/DNp09 firing to walk; DNa02 left-right difference to steer
 HIST = 26
 SPEEDS = [('slow', 0.3), ('normal', 0.12), ('fast', 0.05)]   # seconds per walking step
 DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
@@ -76,6 +79,7 @@ class World:
     def reset(self):
         self.items = {}            # (x, y) -> [kind, amount]; the fly can walk onto food and puddles
         self.glass, self.rocks = set(), set()
+        self.temps = {}            # (x, y) -> 'heat' | 'cold'
         self.fly = (self.w // 2, self.h // 2)
         self.heading = 0           # index into DIRS
         self.walking = True
@@ -125,6 +129,7 @@ class World:
         if not (0 <= x < self.w and 0 <= y < self.h) or ((x, y) == self.fly and kind in ('rock', 'glass')):
             return
         self.items.pop((x, y), None)
+        self.temps.pop((x, y), None)
         self.glass.discard((x, y))
         self.rocks.discard((x, y))
         if kind == 'glass':
@@ -133,6 +138,8 @@ class World:
             self.rocks.add((x, y))
         elif kind in FOOD:
             self.items[(x, y)] = [kind, FOOD_UNITS]
+        elif kind in TEMP_TYPES:
+            self.temps[(x, y)] = kind
 
     def take_food(self):
         self.items.clear()
@@ -185,7 +192,26 @@ class World:
         for odor, c in self.odor_levels().items():
             for t in ODOR_ORNS[odor]:
                 rates[t] = SMELL_HZ * c
+        for kind, (left, right) in self.temp_levels().items():
+            for t in TEMP_TYPES[kind]:
+                rates[t + '@left'], rates[t + '@right'] = STIM_HZ * left, STIM_HZ * right
         return rates
+
+    def temp_levels(self):
+        """How warm / cold each antenna feels (0..1 per side), from the strongest source of each kind."""
+        fx, fy = self.fly
+        hx, hy = DIRS[self.heading]
+        lx, ly = hy, -hx                                               # its left, on a y-down map
+        out = {}
+        for (x, y), kind in self.temps.items():
+            vx, vy = x - fx, y - fy
+            d = math.hypot(vx, vy)
+            c = math.exp(-d / TEMP_RANGE)
+            lat = (vx * lx + vy * ly) / (d * math.hypot(lx, ly)) if d else 0.0
+            left, right = c * (0.5 + 0.5 * lat), c * (0.5 - 0.5 * lat)
+            old = out.get(kind, (0.0, 0.0))
+            out[kind] = (max(old[0], left), max(old[1], right))
+        return {k: v for k, v in out.items() if max(v) >= 0.05}
 
     def odor_levels(self):
         """How strongly it smells each odor right now (0..1), from the nearest source of each."""
@@ -907,7 +933,11 @@ class LabScreen(Screen):
 def check():
     random.seed(1)
     w = World()
+    w.hunger = 1.0                                                   # starving: full sugar response
     assert w.give('sugar') and w.contact() == ['sugar'] and w.senses()['LB3c'] == STIM_HZ
+    w.hunger = 0.0                                                   # full: sugar barely registers
+    assert w.senses()['LB3c'] < 0.4 * STIM_HZ
+    w.hunger = HUNGER_START
     w.react(eat_hz=80, run_hz=0)
     assert w.eating and w.eaten == 1 and w.doing == 'eating', 'EAT + food touching = a bite, and it stays put'
     w.mouth_blocked = True

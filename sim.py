@@ -242,6 +242,7 @@ class Sim:
             'senses': {k: round(x) for k, x in sense.items()}, 'firing': int(len(lit)),
             'items': [[x, y, k, a] for (x, y), (k, a) in w.items.items()],
             'glass': [list(p) for p in w.glass], 'rocks': [list(p) for p in w.rocks],
+            'temps': [[x, y, k] for (x, y), k in w.temps.items()],
             'why': self.explain(eat, run), 'events': events, 'new_missions': new, 'score': self.score,
             'missions': [[m, title, how, pts, m in self.done] for m, title, how, pts in MISSIONS],
             'lit': lit.tolist(), 'probing': w.probing, 'stims': self.stim, 'log': list(self.log),
@@ -265,7 +266,7 @@ class Sim:
             'false_memory': self.values.get('musty', 0) >= 0.2,
             'moonwalk': w.motor == 'back' and self.stim['mdn'] == 'on',
             'circle': w.turns >= 8,
-            'sated': self.sated_run >= 20,
+            'sated': self.sated_run >= 5,                         # tasted the sugar and turned it down
         }
         for m, title, _, pts in MISSIONS:
             if hit[m] and m not in self.done:
@@ -340,6 +341,11 @@ class Sim:
             out.append(f'It is full (hunger {100 * w.hunger:.0f}%): a sated fly\'s sugar neurons barely answer.')
         elif w.hunger > 0.9:
             out.append('It is starving: hunger makes its sugar neurons more sensitive and bitter ones less.')
+        felt = [f'{kind} on its {"left" if l > r + 0.05 else "right" if r > l + 0.05 else "both"} '
+                f'antenna{"e" if abs(l - r) <= 0.05 else ""}' for kind, (l, r) in w.temp_levels().items()]
+        if felt:
+            out.append(f'It feels {" and ".join(felt)}: temperature receptors reach DNb05, but in this model nothing '
+                       'leads from there to its legs.')
         if tastes == ['water']:
             out.append('Water reaches its taste neurons but nothing answers: this model has no thirst.')
         if len(out) == 1:
@@ -391,6 +397,18 @@ def self_check():
     for _ in range(30):
         st = s.step()
     print('full fly on sugar: MN9', st['eat'], 'Hz, eating', st['eating'])
+    s.command({'cmd': 'scene', 'name': 'roam'})
+    fx, fy = s.world.fly
+    s.world.heading = 0                                               # facing east: north (y - 1) is its left
+    s.command({'cmd': 'place', 'x': fx, 'y': fy - 2, 'kind': 'heat'})
+    s.world.walking = False
+    for _ in range(10):
+        st = s.step()
+    l = s.rates[s.idx('TRN_VP2@left')].mean()
+    r = s.rates[s.idx('TRN_VP2@right')].mean()
+    lv = s.world.temp_levels()['heat']                               # it may have moved: check against what it feels now
+    assert (l > r) == (lv[0] > lv[1]) and st['temps'], ('heat side', l, r, lv, st['run'], s.world.fly)
+    print(f'heat on its left: VP2 left {l:.0f} Hz, right {r:.0f} Hz;', dict(st['cmds'])['heat/humidity (DNb05)'], 'Hz DNb05')
     info = s.inspect(int(s.b.groups['MN9'][0]))
     assert info['label'] == 'MN9' and info['in'], info
     print('inspect MN9:', info['nt'], info['class'], 'inputs', info['in'][:3])

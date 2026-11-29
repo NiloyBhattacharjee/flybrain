@@ -1,4 +1,4 @@
-"""THE NINTH DIRECTION · POSSESSION
+"""POSSESSION
 
 A puzzle game played on the real fruit fly brain (FlyWire v783, 138,639 neurons).
 You are the thing in the dark. Each whisper runs the whole brain for 300 ms, twice.
@@ -66,14 +66,21 @@ LEVELS = [
          solution=None),
 ]
 
-HELP = """[b]commands[/]
-  [b]senses[/] [i]word[/]    list neuron types whose name or role contains word (try: gustatory, sugar, descending)
-  [b]trace[/] [i]type[/]     who that type talks to (downstream) and who talks to it (upstream). free
-  [b]wake[/] [i]type[/]      queue: drive every neuron of that type
-  [b]bind[/] [i]type[/]      queue: silence every neuron of that type
-  [b]drop[/] [i]type[/]      remove it from the queue        [b]clear[/]  empty the queue
-  [b]whisper[/]         run the brain with your queue (costs one whisper)
-  [b]hint[/]  [b]look[/]  [b]help[/]  [b]skip[/]  [b]quit[/]"""
+HELP = """[b]COMMANDS[/]
+  [b]wake[/] [i]TYPE[/]       turn a neuron type ON for the next whisper      e.g.  wake LB3c
+  [b]bind[/] [i]TYPE[/]       turn a neuron type OFF for the next whisper     e.g.  bind CB0553
+  [b]whisper[/]         run the brain and see what happens (uses 1 whisper)
+  [b]senses[/] [i]WORD[/]     search neuron types by name or job               e.g.  senses bitter
+  [b]trace[/] [i]TYPE[/]      show what a type connects to (free)              e.g.  trace MN9
+  [b]drop[/] [i]TYPE[/] · [b]clear[/] · [b]hint[/] · [b]look[/] · [b]help[/] · [b]skip[/] · [b]quit[/]"""
+
+HOW = """[b]HOW IT WORKS[/]
+  • The brain is made of named [b]neuron types[/]. Two matter most:
+      [b]LB3c[/]  sugar-tasting neurons on its tongue
+      [b]MN9[/]   the motor neuron that opens its mouth to eat. MN9 firing = the fly eating.
+  • [b]wake[/] turns a type ON, [b]bind[/] turns a type OFF. Then [b]whisper[/] runs the brain for 300 ms.
+  • You'll see how fast MN9 fired (times per second, Hz) and which other neurons lit up.
+  • Each level has one goal and a few whispers. Use [b]trace[/] and [b]senses[/] to investigate for free."""
 
 
 def metric(brain, level, rates):
@@ -116,6 +123,15 @@ def goal_text(level):
     return f"{what} {'≥' if op == '>=' else '≤'} {x:,}"
 
 
+def goal_plain(level):
+    kind, op, x = level['goal']
+    if kind == 'firing':
+        return f'Make at least {x:,} neurons fire at once.'
+    if op == '>=':
+        return f'Make it EAT: {kind} must fire at least {x} times per second.'
+    return f'Make it STOP eating: {kind} must fire at most {x} times per second.'
+
+
 def check(brain):
     ok = True
     for n, lv in enumerate(LEVELS, 1):
@@ -136,8 +152,10 @@ def play(brain, console, start):
         ('Something small has wandered close enough to touch. ', BONE),
         (f'{brain.n:,} neurons, every one of them wired exactly as in a real fruit fly. ', BONE),
         ('You can whisper to any of them.\n\n', BONE),
-        ('Each whisper runs its whole brain for 300 ms. Nothing that happens is scripted.', DIM)),
-        title='[b]THE NINTH DIRECTION · POSSESSION[/]', border_style=VOID, padding=(1, 2)))
+        ('Nothing that happens is scripted. Every result comes from the real wiring.', DIM)),
+        title='[b]POSSESSION · a real fly brain[/]', border_style=VOID, padding=(1, 2)))
+    console.print(HOW)
+    console.print()
     console.print(HELP)
     stars = {}
     n = start
@@ -156,10 +174,12 @@ def play(brain, console, start):
 
 
 def brief(console, n, lv):
-    rules = [f"goal: [b]{goal_text(lv)}[/]",
-             f"whispers: {lv['whispers']}   wake up to {lv['max_wake']} type(s)   bind up to {lv['max_bind']} type(s)"]
+    rules = [f"[bold {VOID}]GOAL[/]  {goal_plain(lv)}",
+             f"[b]YOU MAY[/]  wake up to {lv['max_wake']} type(s) · bind up to {lv['max_bind']} type(s) · {lv['whispers']} whispers"]
     if lv['will']:
-        rules.append(f"[{AMBER}]its own senses, always on: {', '.join(lv['will'])}[/]")
+        rules.append(f"[{AMBER}]ALREADY ON[/]  it is tasting {', '.join(lv['will'])} by itself, every whisper")
+    if n == 0:
+        rules.append(f"[{DIM}]Try:  wake LB3c   then   whisper[/]")
     console.print(Panel('\n'.join([f'[{BONE}]{lv["story"]}[/]', ''] + rules),
                         title=f"[b]{n + 1}/{len(LEVELS)} · {lv['name']}[/]", border_style=VOID, padding=(1, 2)))
 
@@ -233,7 +253,8 @@ def level_loop(brain, console, n, lv):
 
 def show_trace(console, brain, t):
     down, up = brain.trace(t, 8)
-    tab = Table(title=f'{t}  ·  {brain.role.get(t, "")}  ·  {len(brain.groups[t])} neuron(s)', box=None, header_style=DIM)
+    console.print(f'[b]{t}[/]  [{DIM}]{brain.role.get(t, "")} · {len(brain.groups[t])} neuron(s)[/]')
+    tab = Table(box=None, header_style=DIM)
     for c in ('talks to', 'syn', '', '', 'hears from', 'syn', ''):
         tab.add_column(c)
     for i in range(max(len(down), len(up))):
@@ -246,8 +267,11 @@ def show_trace(console, brain, t):
 
 def show_result(console, brain, lv, v, rates):
     firing = int((rates > 0).sum())
-    kind = lv['goal'][0]
-    line = f'[b]{goal_text(lv)}[/]   you got [b {VOID if met(lv, v) else AMBER}]{v:,.1f}[/]'
+    kind, op, x = lv['goal']
+    got = f'{v:,.0f} neurons fired' if kind == 'firing' else f'{kind} fired {v:.0f} times per second'
+    need = f"needed {'at least' if op == '>=' else 'at most'} {x:,}"
+    verdict = f'[bold {VOID}]✓ goal reached[/]' if met(lv, v) else f'[bold {AMBER}]✗ not yet[/]'
+    line = f'[b]{got}[/]  ({need})   {verdict}'
     tab = Table(box=None, header_style=DIM)
     for c in ('responding type', 'role', 'Hz', 'firing'):
         tab.add_column(c)

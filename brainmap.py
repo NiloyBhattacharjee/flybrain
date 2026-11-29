@@ -11,9 +11,11 @@ VOID, AMBER, BONE, DIM, BLOOD = '#9b7bff', '#e0a246', '#e9dfc9', '#8a7f6c', '#d0
 # ---------------------------------------------------------------- brain map
 # braille dot bits, indexed [dx][dy] inside a 2x4 cell
 BITS = np.array([[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]], dtype=np.uint8)
+PINK, RED = '#ff6fae', '#ff4d4d'
 STYLE = {1: '#2f2924', 2: '#4a4139', 3: '#6e6355', 4: '#5b4a9e', 5: f'bold {BONE}', 6: f'bold {AMBER}',
-         7: f'bold {VOID}', 8: VOID, 9: f'{BONE}'}
-# 1-3 brain tissue by density · 4 bound · 5 firing · 6 woken · 7 goal neuron · 8 ripple · 9 traced
+         7: f'bold {VOID}', 8: VOID, 9: f'{BONE}', 10: f'bold {PINK}', 11: f'bold {RED}', 12: f'bold {VOID}'}
+# 1-3 brain tissue by density · 4 bound · 5 firing · 6 senses · 7 goal neuron · 8 ripple · 9 traced
+# 10 pleasure circuits · 11 pain circuits · 12 decisions (higher number wins where they overlap)
 
 
 class BrainMap(Widget):

@@ -27,8 +27,8 @@ It senses them, and its brain decides what to do. Nothing is scripted.
 Watch four things:
   [b {AMBER}]EAT?[/]       its feeding neuron. When it fires, it stops and eats.
   [b {BLOOD}]RUN?[/]       its escape neuron. When it fires, it jumps away.
-  [b #ff6fae]PLEASURE[/]   circuits that light up only for good things (sugar, salt).
-  [b #ff4d4d]PAIN[/]       circuits that light up only for bad things (bitter, a threat).
+  [b #f06aa8]PLEASURE[/]   circuits that light up only for good things (sugar, salt).
+  [b #e8476b]PAIN[/]       circuits that light up only for bad things (bitter, a threat).
 
 [{DIM}]Its walking is a simple built-in pattern (this is a brain model, with no leg circuitry);
 the brain decides when it stops, eats, flees, turns away from pain or backs off an obstacle.[/]"""
@@ -58,48 +58,53 @@ class Loading(Screen):
 class FlyApp(App):
     TITLE = 'Fly Brain Lab'
     CSS = f"""
-    Screen {{ background: #0c0a08; color: {BONE}; }}
-    Loading {{ align: center middle; }}
-    #introbox {{ width: 96; height: auto; padding: 1 3; border: round {VOID}; background: #14110e; }}
+    Screen {{ background: #fbf7ff; color: {BONE}; }}
+    Loading {{ align: center middle; background: #f6f0ff; }}
+    #introbox {{ width: 96; height: auto; padding: 1 3; border: round {VOID}; background: #ffffff; }}
     #logo {{ content-align: center middle; width: 100%; margin-bottom: 1; }}
     #intro {{ margin-bottom: 1; }}
     #spin {{ height: 1; color: {VOID}; }}
     #status {{ content-align: center middle; width: 100%; }}
-    #start {{ width: 100%; margin-top: 1; background: {VOID}; color: #0c0a08; border: tall {VOID}; text-style: bold; }}
-    #start:disabled {{ background: #1b1713; color: {DIM}; border: tall #2d2620; }}
+    #start {{ width: 100%; margin-top: 1; background: {VOID}; color: #ffffff; border: tall {VOID}; text-style: bold; }}
+    #start:hover {{ background: #9688f0; }}
+    #start:disabled {{ background: #ece6f5; color: {DIM}; border: tall #ddd3ee; }}
 
-    #top {{ height: 3; background: #14110e; border-bottom: solid #2d2620; padding: 0 1; }}
+    #top {{ height: 3; background: #efe7ff; border-bottom: solid #d9ccf5; padding: 0 1; }}
     #brand {{ width: 1fr; height: 3; content-align: left middle; padding: 0 1; }}
     #clock {{ width: auto; height: 3; content-align: right middle; padding: 0 2; }}
-    #pause {{ height: 1; margin-top: 1; border: none; min-width: 10; background: #1b1713; color: {BONE}; }}
+    #pause {{ height: 1; margin-top: 1; border: none; min-width: 10; background: #d9ccf5; color: #4b3a99; text-style: bold; }}
     #main {{ height: 1fr; }}
-    #left {{ width: 38; background: #14110e; border-right: solid #2d2620; padding: 1 1; }}
-    .eyebrow {{ color: {DIM}; margin: 1 0 1 1; }}
-    .act {{ width: 100%; height: 1; border: none; margin-bottom: 1; background: #1b1713; color: {BONE};
+    #left {{ width: 38; background: #fff2f7; border-right: solid #f5d3e2; padding: 1 1; }}
+    .eyebrow {{ color: #b07aa0; margin: 1 0 1 1; text-style: bold; }}
+    .act {{ width: 100%; height: 1; border: none; margin-bottom: 1; background: #f3eefa; color: {BONE};
             content-align: left middle; padding: 0 1; text-style: bold; }}
-    .act.food {{ background: #2e2210; color: {AMBER}; }}
-    .act.danger {{ background: #2e1414; color: #ff8a80; }}
-    .act.ctl {{ background: #1e1b26; color: #c9b8ff; }}
-    .act.scene {{ background: #142019; color: #9fe0b0; }}
-    .act:hover {{ background: #3a2f78; color: {BONE}; }}
+    .act.food {{ background: #ffe6c8; color: #9a5512; }}
+    .act.danger {{ background: #ffd8de; color: #a8284a; }}
+    .act.ctl {{ background: #e5ddff; color: #4b3a99; }}
+    .act.scene {{ background: #d5f4e3; color: #1f6b45; }}
+    .act:hover {{ background: {VOID}; color: #ffffff; }}
     .tools {{ height: 2; }}
-    .tool {{ width: 1fr; min-width: 4; height: 1; border: none; margin-right: 1; background: #1b1713; color: {BONE}; }}
-    .tool.picked {{ background: {AMBER}; color: #0c0a08; text-style: bold; }}
+    .tool {{ width: 1fr; min-width: 4; height: 1; border: none; margin-right: 1; background: #fbe9d7; color: #7a5a3a; }}
+    .tool.picked {{ background: {AMBER}; color: #ffffff; text-style: bold; }}
     #walk {{ margin-top: 1; }}
-    #center {{ width: 1fr; }}
-    #arena {{ border: round #3a3226; border-title-color: {DIM}; }}
+    #center {{ width: 1fr; background: #fbf7ff; }}
+    #arena {{ border: round #d9ccf5; background: #fbf7ff; }}
     #decide {{ height: 5; }}
-    .box {{ width: 1fr; height: 5; border: round #2d2620; padding: 0 1; margin-right: 1;
-            border-title-color: {DIM}; border-subtitle-color: #5a5045; }}
-    #eat.on {{ border: round {AMBER}; background: #21180a; border-title-color: {AMBER}; }}
-    #run.on {{ border: round {BLOOD}; background: #221010; border-title-color: {BLOOD}; }}
-    #joy.on {{ border: round #ff6fae; background: #22101a; border-title-color: #ff6fae; }}
-    #hurt.on {{ border: round #ff4d4d; background: #240c0c; border-title-color: #ff4d4d; }}
+    .box {{ width: 1fr; height: 5; border: round #e2d8f2; padding: 0 1; margin-right: 1; background: #ffffff;
+            border-title-color: {DIM}; border-subtitle-color: #b9afc9; }}
+    #eat.on {{ border: round {AMBER}; background: #fff0de; border-title-color: {AMBER}; }}
+    #run.on {{ border: round {BLOOD}; background: #ffe5e5; border-title-color: {BLOOD}; }}
+    #joy.on {{ border: round #f06aa8; background: #ffe8f3; border-title-color: #f06aa8; }}
+    #hurt.on {{ border: round #e8476b; background: #ffe3e8; border-title-color: #e8476b; }}
     #why {{ height: 5; padding: 0 2; }}
-    #right {{ width: 56; background: #14110e; border-left: solid #2d2620; padding: 1 1 0 1; }}
+    #right {{ width: 56; background: #eef6ff; border-left: solid #cfe2f7; padding: 1 1 0 1; }}
     #signals {{ height: 17; }}
     #legend {{ height: 1; }}
-    #map {{ border: round #2d2620; }}
+    #map {{ border: round #cfe2f7; background: #fbfdff; }}
+    Footer {{ background: #efe7ff; }}
+    FooterKey {{ background: #efe7ff; color: {BONE}; }}
+    FooterKey .footer-key--key {{ background: #efe7ff; color: {VOID}; text-style: bold; }}
+    FooterKey .footer-key--description {{ background: #efe7ff; color: {BONE}; }}
     """
 
     def __init__(self):

@@ -18,7 +18,9 @@ ANN = './data/annotations/neuron_annotations.tsv'
 RENAME = {'CB0701': 'MN9'}
 
 
-class Brain:
+class Atlas:
+    """Who every neuron is and where it sits. Cheap: no simulation, no synapses."""
+
     def __init__(self):
         self.ids = pd.read_csv(COMP, index_col=0).index.to_numpy()
         self.n = len(self.ids)
@@ -29,6 +31,24 @@ class Brain:
         self.label = label.to_numpy()
         self.groups = {t: np.flatnonzero(self.label == t) for t in pd.unique(self.label) if t != 'unlabeled'}
 
+    def type_rate(self, rates, t):
+        """Mean rate of the most active neuron of a type (Hz). Max, so one side firing counts."""
+        return float(rates[self.groups[t]].max())
+
+    def positions(self):
+        """Front view of every neuron (x right, y down), long side scaled to 1000. Returns (x, y, width/height)."""
+        a = (pd.read_csv(ANN, sep='\t', usecols=['root_id', 'pos_x', 'pos_y'], dtype={'root_id': 'int64'})
+             .drop_duplicates('root_id').set_index('root_id').reindex(self.ids))
+        x, y = a.pos_x.fillna(a.pos_x.median()).to_numpy(), a.pos_y.fillna(a.pos_y.median()).to_numpy()
+        span = max(x.max() - x.min(), y.max() - y.min())
+        return (x - x.min()) / span * 1000, (y - y.min()) / span * 1000, float((x.max() - x.min()) / (y.max() - y.min()))
+
+
+class Brain(Atlas):
+    """The simulated brain: 138,639 neurons and 15 million synapses (about 2.5 GB)."""
+
+    def __init__(self):
+        super().__init__()
         self.neu, self.syn, self.mon = create_model(COMP, CON, P)
         self.pre = np.array(self.syn.i[:])                       # copies: brian returns live views
         self.w0 = np.array(self.syn.w[:])                        # volts, sign = excitatory/inhibitory
@@ -104,15 +124,3 @@ class Brain:
         self.neu.v = P['v_0']
         self.neu.g = 0 * mV
         self.syn.w[:] = self.w0 * volt
-
-    def type_rate(self, rates, t):
-        """Mean rate of the most active neuron of a type (Hz). Max, so one side firing counts."""
-        return float(rates[self.groups[t]].max())
-
-    def positions(self):
-        """Front view of every neuron (x right, y down), long side scaled to 1000. Returns (x, y, width/height)."""
-        a = (pd.read_csv(ANN, sep='\t', usecols=['root_id', 'pos_x', 'pos_y'], dtype={'root_id': 'int64'})
-             .drop_duplicates('root_id').set_index('root_id').reindex(self.ids))
-        x, y = a.pos_x.fillna(a.pos_x.median()).to_numpy(), a.pos_y.fillna(a.pos_y.median()).to_numpy()
-        span = max(x.max() - x.min(), y.max() - y.min())
-        return (x - x.min()) / span * 1000, (y - y.min()) / span * 1000, float((x.max() - x.min()) / (y.max() - y.min()))

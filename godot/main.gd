@@ -60,6 +60,8 @@ var brain_touched := false
 var brain_mode := false   # B: the brain fills the screen, stimulation controls on the left
 var stim_buttons := {}
 var fly_cam: Camera3D
+var brain_pos := PackedVector3Array()
+var sel_neuron := -1
 
 var ui := {}
 var tool := ""
@@ -115,6 +117,8 @@ func poll(delta: float) -> void:
                             continue
                         if m["type"] == "init":
                             on_init(m)
+                        elif m["type"] == "neuron":
+                            show_neuron(m)
                         else:
                             on_events(m)
                             latest = m
@@ -516,6 +520,8 @@ func animate(delta: float) -> void:
             else:
                 brain_glow[i] = g
                 brain_mm.set_instance_color(i, brain_rest[i].lerp(brain_lit[i], g))
+        if sel_neuron >= 0:                                  # the neuron you picked blinks white
+            brain_mm.set_instance_color(sel_neuron, Color(1, 1, 1) if Time.get_ticks_msec() % 600 < 400 else brain_rest[sel_neuron])
     if fly_cam != null and brain_mode:
         fly_cam.position = fly.position + Vector3(2.6, 2.2, 2.6)
         fly_cam.look_at(fly.position + Vector3(0, 0.3, 0), Vector3.UP)
@@ -535,6 +541,8 @@ func _unhandled_input(event: InputEvent) -> void:
                 brain_zoom = min(5.0, brain_zoom * 1.1)
             else:
                 cam_dist = min(80.0, cam_dist * 1.1)
+        elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed and brain_mode:
+            pick_neuron(event.position)
         elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed and tool != "":
             var hit = Plane(Vector3.UP, 0).intersects_ray(cam.project_ray_origin(event.position), cam.project_ray_normal(event.position))
             if hit != null:
@@ -597,10 +605,12 @@ func build_brain(pos: Array, cats: Array, regions: Array) -> void:
     brain_mm.mesh = box(Vector3(0.008, 0.008, 0.008))
     brain_mm.instance_count = n
     brain_rest.resize(n)
+    brain_pos.resize(n)
     brain_lit.resize(n)
     brain_cat.resize(n)
     for i in range(n):
-        brain_mm.set_instance_transform(i, Transform3D(Basis(), Vector3(pos[i * 3], -float(pos[i * 3 + 1]), pos[i * 3 + 2])))
+        brain_pos[i] = Vector3(pos[i * 3], -float(pos[i * 3 + 1]), pos[i * 3 + 2])
+        brain_mm.set_instance_transform(i, Transform3D(Basis(), brain_pos[i]))
         var rc := Color(REGION_COL[int(regions[i])])
         var rest := rc * 0.075
         rest.a = 1.0
@@ -806,12 +816,12 @@ func build_ui() -> void:
     ui.big_brain.mouse_filter = Control.MOUSE_FILTER_IGNORE
     ui.big_brain.visible = false
     root.add_child(ui.big_brain)
-    ui.big_note = label("right-drag to turn the brain   ·   wheel to zoom   ·   B to go back", DIM, 11)
-    ui.big_note.position = Vector2(290, 104)
+    ui.big_note = label("click a neuron to inspect it   ·   right-drag to turn   ·   wheel to zoom   ·   B to go back", DIM, 11)
+    ui.big_note.position = Vector2(610, 722)
     ui.big_note.visible = false
     root.add_child(ui.big_note)
     ui.big_legend = rich(11)
-    ui.big_legend.position = Vector2(290, 124)
+    ui.big_legend.position = Vector2(290, 150)
     ui.big_legend.size = Vector2(900, 40)
     ui.big_legend.visible = false
     var regions_txt := ""
@@ -819,6 +829,25 @@ func build_ui() -> void:
         regions_txt += "[color=%s]●[/color] %s    " % [REGION_COL[k], REGION_NAME[k]]
     ui.big_legend.text = regions_txt + "\n[color=#ff3df2]●[/color] pleasure    [color=#ff2e63]●[/color] pain    [color=#ff8c1a]●[/color] senses    [color=#2ee86b]●[/color] memory    [color=#ffd60a]●[/color] decisions   (when firing)"
     root.add_child(ui.big_legend)
+    # the neuron inspector: who it is, what it does now, who it talks to
+    ui.inspector = PanelContainer.new()
+    ui.inspector.add_theme_stylebox_override("panel", flat("#0c0c10ee", LINE, 3, 12))
+    ui.inspector.position = Vector2(880, 170)
+    ui.inspector.custom_minimum_size = Vector2(320, 0)
+    ui.inspector.visible = false
+    root.add_child(ui.inspector)
+    var ibox := VBoxContainer.new()
+    ibox.add_theme_constant_override("separation", 6)
+    ui.inspector.add_child(ibox)
+    ui.neuron = rich(11)
+    ui.neuron.custom_minimum_size = Vector2(296, 0)
+    ibox.add_child(ui.neuron)
+    var irow := HBoxContainer.new()
+    ui.lesion_btn = button("silence this neuron", func(): send({"cmd": "lesion", "i": sel_neuron}))
+    ui.lesion_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    irow.add_child(ui.lesion_btn)
+    irow.add_child(button("close", func(): close_neuron()))
+    ibox.add_child(irow)
     ui.fly_frame = PanelContainer.new()
     ui.fly_frame.add_theme_stylebox_override("panel", flat("#0c0c10", LINE, 3, 2))
     ui.fly_frame.position = Vector2(288, 540)
@@ -835,6 +864,10 @@ func build_ui() -> void:
     rbox.add_child(legend)
     ui.small_legend = legend
     rbox.add_child(spacer(8))
+    rbox.add_child(caps("Commands to its body"))
+    ui.cmds = rich(11)
+    rbox.add_child(ui.cmds)
+    rbox.add_child(spacer(6))
     rbox.add_child(caps("Missions"))
     ui.missions = rich(12)
     rbox.add_child(ui.missions)
@@ -858,7 +891,7 @@ func build_ui() -> void:
     var meters := HBoxContainer.new()
     meters.add_theme_constant_override("separation", 22)
     bbox.add_child(meters)
-    for mt in [["Eat", "eat"], ["Run", "run"], ["Pleasure", "joy"], ["Pain", "hurt"], ["Frustration", "frus"]]:
+    for mt in [["Eat", "eat"], ["Run", "run"], ["Pleasure", "joy"], ["Pain", "hurt"], ["Frustration", "frus"], ["Hunger", "hunger"]]:
         var col := VBoxContainer.new()
         col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
         col.add_theme_constant_override("separation", 4)
@@ -918,6 +951,66 @@ func spacer(h: float) -> Control:
     return c
 
 
+func pick_neuron(at: Vector2) -> void:
+    # find the neuron under the mouse in the big brain view; firing neurons win over quiet ones
+    var r: Rect2 = ui.big_brain.get_global_rect()
+    var vs := Vector2(1280, 900)
+    var sc := minf(r.size.x / vs.x, r.size.y / vs.y)
+    var p := (at - r.position - (r.size - vs * sc) * 0.5) / sc
+    if p.x < 0 or p.y < 0 or p.x > vs.x or p.y > vs.y:
+        return
+    var xf := brain_pivot.global_transform
+    var best := -1
+    var bd := 18.0 * 18.0
+    for i in brain_glow.keys():
+        var d := brain_cam.unproject_position(xf * brain_pos[i]).distance_squared_to(p)
+        if d < bd:
+            bd = d
+            best = i
+    if best < 0:
+        bd = 8.0 * 8.0
+        for i in range(brain_pos.size()):
+            var d := brain_cam.unproject_position(xf * brain_pos[i]).distance_squared_to(p)
+            if d < bd:
+                bd = d
+                best = i
+    if best >= 0:
+        if sel_neuron >= 0:
+            brain_mm.set_instance_color(sel_neuron, brain_rest[sel_neuron])
+        sel_neuron = best
+        send({"cmd": "inspect", "i": best})
+
+
+func show_neuron(m: Dictionary) -> void:
+    if int(m["i"]) != sel_neuron:
+        return
+    var t := "[font_size=15][color=#ffffff]%s[/color][/font_size]\n" % m["label"]
+    var where := [str(m["region"]).replace("_", " ")]
+    if str(m["class"]) != "":
+        where.append(str(m["class"]).replace("_", " "))
+    if str(m["side"]) != "":
+        where.append(str(m["side"]) + " side")
+    t += "[color=%s]%s\nchemical: %s      FlyWire %s[/color]\n\n" % [DIM, "   ".join(where), m["nt"] if m["nt"] != "" else "unknown", m["id"]]
+    t += ("[color=#ff5a4a]silenced by you[/color]\n\n" if m["silenced"] else "firing now: [color=#ffd60a]%d Hz[/color]\n\n" % int(m["rate"]))
+    t += "[color=%s]STRONGEST INPUTS   (%d synapses in)[/color]\n" % [DIM, int(m["n_in"])]
+    for row in m["in"]:
+        t += "%s   [color=%s]%d syn, %s[/color]\n" % [row[0], DIM, int(row[1]), row[2]]
+    t += "\n[color=%s]STRONGEST OUTPUTS   (%d synapses out)[/color]\n" % [DIM, int(m["n_out"])]
+    for row in m["out"]:
+        t += "%s   [color=%s]%d syn, %s[/color]\n" % [row[0], DIM, int(row[1]), row[2]]
+    ui.neuron.text = t
+    ui.lesion_btn.text = "restore this neuron" if m["silenced"] else "silence this neuron"
+    ui.inspector.visible = brain_mode
+    ui.inspector.reset_size()
+
+
+func close_neuron() -> void:
+    ui.inspector.visible = false
+    if sel_neuron >= 0:
+        brain_mm.set_instance_color(sel_neuron, brain_rest[sel_neuron])
+    sel_neuron = -1
+
+
 func build_stim(groups: Array) -> void:
     var sb: VBoxContainer = ui.sbox
     sb.add_child(button("Back to the fly   (B)", func(): toggle_brain_mode()))
@@ -931,7 +1024,10 @@ func build_stim(groups: Array) -> void:
             section = grp[2]
             sb.add_child(spacer(6))
             sb.add_child(caps(section))
-        sb.add_child(label(grp[1], INK, 12))
+        var name_l := label(grp[1], INK, 12)
+        name_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+        name_l.custom_minimum_size.x = 200
+        sb.add_child(name_l)
         var row := HBoxContainer.new()
         var on_b := button("activate", func(): send({"cmd": "stim", "name": key, "mode": "on"}))
         var off_b := button("silence", func(): send({"cmd": "stim", "name": key, "mode": "silenced"}))
@@ -949,6 +1045,8 @@ func toggle_brain_mode() -> void:
     ui.big_note.visible = brain_mode
     ui.big_legend.visible = brain_mode
     ui.fly_frame.visible = brain_mode
+    if not brain_mode:
+        close_neuron()
     ui.lbox.visible = not brain_mode
     ui.sbox.visible = brain_mode
     ui.brain_view.visible = not brain_mode          # the big brain replaces the small one
@@ -994,7 +1092,12 @@ func update_ui(m: Dictionary) -> void:
     ui.val_eat.text = ("yes  " if eat >= 20 else "") + "%d Hz" % int(eat)
     ui.bar_run.value = clampf(run / 2.0, 0, 100)
     ui.val_run.text = ("yes  " if run >= 60 else "") + "%d Hz" % int(run)
-    for k in ["joy", "hurt", "frus"]:
+    var cm := ""
+    for c in m["cmds"]:
+        var hz := int(c[1])
+        cm += "[color=%s]%4d Hz[/color]   %s\n" % ["#ffd60a" if hz >= 30 else ("#e9e9ec" if hz > 0 else "#5c5c64"), hz, c[0]]
+    ui.cmds.text = cm
+    for k in ["joy", "hurt", "frus", "hunger"]:
         ui["bar_" + k].value = float(m[k]) * 100.0
         ui["val_" + k].text = "%d%%" % int(float(m[k]) * 100.0)
     ui.why.text = str(m["why"])
@@ -1028,7 +1131,10 @@ func run_test(delta: float) -> void:
         if test_t - delta < 1.0 and test_t >= 1.0:
             toggle_brain_mode()
             send({"cmd": "stim", "name": "sugar_n", "mode": "on"})
-            send({"cmd": "stim", "name": "fruity_n", "mode": "on"})
+            send({"cmd": "stim", "name": "heat_n", "mode": "on"})
+            send({"cmd": "stim", "name": "mdn", "mode": "on"})
+        if test_t - delta < 2.5 and test_t >= 2.5:
+            pick_neuron(ui.big_brain.get_global_rect().get_center() + Vector2(0, 60))
         if test_t - delta < 4.0 and test_t >= 4.0 and test_shots.size() > 0:
             get_viewport().get_texture().get_image().save_png(test_shots[0])
             send({"cmd": "stim", "name": "gf", "mode": "on"})

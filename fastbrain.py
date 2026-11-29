@@ -287,6 +287,24 @@ class FastBrain(Atlas):
         for i in getattr(self, 'muted', {}):                          # silenced neurons stay silent
             self.w[self.ptr[i]:self.ptr[i + 1]] = 0.0
 
+    def silence_idx(self, neurons, on=True):
+        """Silence (or release) individual neurons: they can't fire and their outputs carry nothing."""
+        if self.w is self.w0:
+            self.w = self.w0.copy()
+        if not hasattr(self, 'muted'):
+            self.muted = {}
+        for i in neurons:
+            i = int(i)
+            sl = slice(self.ptr[i], self.ptr[i + 1])
+            if on and i not in self.muted:
+                self.muted[i] = (self.w[sl].copy(), self.rfc[i])
+                self.w[sl] = 0.0
+                self.rfc[i] = 10 ** 12
+                self.last[i] = self.step_n
+            elif not on and i in self.muted:
+                self.w[sl], self.rfc[i] = self.muted.pop(i)
+                self.last[i] = -10 ** 9
+
     def silence(self, types, on=True):
         """Optogenetic silencing: these neurons can't fire and their output synapses carry nothing."""
         if self.w is self.w0:
@@ -306,18 +324,29 @@ class FastBrain(Atlas):
                     self.last[i] = -10 ** 9
 
     def live_start(self, types):
+        """Wire Poisson input onto these types. Each type can be driven whole ('LB3c') or one side
+        at a time ('LB3c@left', 'LB3c@right'): left and right antennae, eyes and legs are separate."""
         self.rest()
-        self.live_types = list(types)
-        self._drive(self.live_types)
-        self.slices, off = {}, 0
+        self.live_types = [t for t in dict.fromkeys(types) if t in self.groups]
+        self.slices, parts, off = {}, [], 0
         for t in self.live_types:
-            self.slices[t] = slice(off, off + len(self.groups[t]))
-            off += len(self.groups[t])
+            ix = self.groups[t]
+            left, right = ix[self.side[ix] == 'left'], ix[self.side[ix] == 'right']
+            rest = ix[(self.side[ix] != 'left') & (self.side[ix] != 'right')]
+            self.slices[t] = slice(off, off + len(ix))
+            self.slices[t + '@left'] = slice(off, off + len(left))
+            self.slices[t + '@right'] = slice(off + len(left), off + len(left) + len(right))
+            parts.append(np.concatenate([left, right, rest]))
+            off += len(ix)
+        self.rfc[:] = REFRACTORY
+        self.targets = np.concatenate(parts).astype(np.int64) if parts else np.array([], np.int64)
+        self.rfc[self.targets] = 0
 
     def live_step(self, rates, ms_run=50, reward=0.0, punish=0.0):
         r = np.zeros(len(self.targets))
         for t, hz in rates.items():
-            r[self.slices[t]] = hz
+            if t in self.slices:                                         # inputs this brain isn't wired for are ignored
+                r[self.slices[t]] = hz
         counts = self.run(round(ms_run / DT), r)
         if hasattr(self, 'ls'):
             self.learn(counts > 0, reward, punish)

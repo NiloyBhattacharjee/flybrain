@@ -25,10 +25,11 @@ class Atlas:
         self.ids = pd.read_csv(COMP, index_col=0).index.to_numpy()
         self.n = len(self.ids)
         ann = pd.read_csv(ANN, sep='\t', dtype={'root_id': 'int64'}, low_memory=False,
-                          usecols=['root_id', 'cell_type', 'hemibrain_type'])
+                          usecols=['root_id', 'cell_type', 'hemibrain_type', 'side'])
         ann = ann.drop_duplicates('root_id').set_index('root_id').reindex(self.ids)
         label = ann.cell_type.fillna(ann.hemibrain_type).fillna('unlabeled').replace(RENAME)
         self.label = label.to_numpy()
+        self.side = ann.side.fillna('').to_numpy()              # 'left' / 'right' / ''
         self.groups = {t: np.flatnonzero(self.label == t) for t in pd.unique(self.label) if t != 'unlabeled'}
 
     def type_rate(self, rates, t):
@@ -42,6 +43,12 @@ class Atlas:
         x, y = a.pos_x.fillna(a.pos_x.median()).to_numpy(), a.pos_y.fillna(a.pos_y.median()).to_numpy()
         span = max(x.max() - x.min(), y.max() - y.min())
         return (x - x.min()) / span * 1000, (y - y.min()) / span * 1000, float((x.max() - x.min()) / (y.max() - y.min()))
+
+
+def annotation(ids, column):
+    a = (pd.read_csv(ANN, sep='\t', usecols=['root_id', column], dtype={'root_id': 'int64'})
+         .drop_duplicates('root_id').set_index('root_id').reindex(ids))
+    return a[column].fillna('').to_numpy()
 
 
 def super_classes(ids):

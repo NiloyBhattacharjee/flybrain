@@ -13,7 +13,8 @@ import numpy as np
 import valence
 from brain import super_classes, annotation
 from lab import (World, SENSOR_TYPES, BITTER, TOUCH, FRUITY, MUSTY, ODOR_ORNS, CHUNK_MS, FEED_HZ, ESCAPE_HZ,
-                 SPEEDS, LEARNED_TURN, SCENE_NOTE, CMD_HZ)
+                 SPEEDS, LEARNED_TURN, SCENE_NOTE, CMD_HZ, MALE_SMELLS)
+import math
 from fastbrain import W_SYN
 
 SENSES = {'sugar': ['LB3c'], 'bitter': BITTER, 'salt': ['LB3d'], 'water': ['LB3a'], 'touch': TOUCH,
@@ -32,6 +33,9 @@ MISSIONS = [  # id, title, how, points
     ('false_memory', 'Implant a memory', 'Pair the musty smell with reward dopamine until it likes poison\'s smell.', 300),
     ('moonwalk', 'Moonwalk', 'Activate its moonwalker neurons (MDN) and make it walk backward.', 150),
     ('circle', 'Puppet steering', 'Activate one DNa02 steering neuron until it turns a full circle.', 200),
+    ('sleep', 'Lights out', 'Leave it alone: a calm fly falls asleep, sooner at night.', 100),
+    ('deprive', 'Sleep deprivation', 'Use "Keep it awake" until its sleep need passes 120%.', 200),
+    ('serenade', 'Serenade', 'Bring in a male: his song reaches her hearing and startles her into a jump.', 150),
     ('sated', 'Full up', 'Feed it until it is full: a sated fly\'s sugar neurons barely answer and it stops eating.', 250),
 ]
 # optogenetics: real neuron groups the player can switch on or silence (Brain mode)
@@ -82,6 +86,11 @@ LESIONS = [  # key, label
     ('optic_r', 'Right optic lobe'),
 ]
 MAX_PINS, RASTER_MAX = 6, 48
+# sleep and clock neurons, driven by the sleep layer and the time of day (the molecular clock and the
+# biochemistry of sleep need are not in the wiring, so these are driven from outside)
+SLEEP_DRIVE = ['ER5']                                     # R2 ring neurons: activity rises with sleep need
+MORNING = ['s-LNv_a', 's-LNv_b', 'l-LNv']                 # morning cells, most active around dawn
+EVENING = ['LNd_a', 'LNd_b', 'LNd_c']                     # evening cells, most active around dusk
 # what its brain is telling its body: descending and motor neurons read out every step
 COMMANDS = [('feed', 'MN9', 'eat (MN9)'), ('escape', 'DNp01', 'escape (giant fiber)'), ('back', 'MDN', 'backward (MDN)'),
             ('fwd', 'DNp09', 'forward (DNp09)'), ('left', 'DNa02@left', 'steer left (DNa02 L)'),
@@ -133,7 +142,7 @@ class Sim:
                            'optic_l': np.flatnonzero(optic & (brain.side == 'left')),
                            'optic_r': np.flatnonzero(optic & (brain.side == 'right'))}
         drive = [t.split('@')[0] for k, ts in self.stim_types.items() if k not in TEACHING for t in ts]
-        brain.live_start(list(dict.fromkeys(SENSOR_TYPES + drive)))
+        brain.live_start(list(dict.fromkeys(SENSOR_TYPES + drive + MALE_SMELLS + SLEEP_DRIVE + MORNING + EVENING)))
 
     def idx(self, t):
         """Neurons of a type; 'TYPE@left' / 'TYPE@right' for one side."""
@@ -165,6 +174,11 @@ class Sim:
                 w.walking = not w.walking
             elif name == 'speed':
                 self.speed = (self.speed + 1) % len(SPEEDS)
+            elif name == 'male':
+                w.bring_male()
+                self.note_event('a male arrives and courts her' if w.male else 'the male leaves')
+            elif name == 'awake':
+                w.keep_awake = not w.keep_awake
             elif name == 'pause':
                 self.paused = not self.paused
         elif cmd == 'scene' and name in SCENE_NOTE:
@@ -267,7 +281,17 @@ class Sim:
             teach = (0.0, teach[1])
         if self.stim['punish'] == 'silenced':
             teach = (teach[0], 0.0)
-        senses = w.senses()
+        senses = {}
+        for t, hz in w.senses().items():                                  # 'JO-A*' -> every JO-A type
+            for x in (self.stim_types.get('sound_n', []) if t.endswith('*') else [t]):
+                if not t.endswith('*') or x.startswith(t[:-1]):
+                    senses[x] = hz
+        senses['ER5'] = 150.0 * min(1.0, w.pressure)
+        peak = lambda h: 120.0 * max(0.0, math.cos((w.clock - h) / 24 * 2 * math.pi)) ** 6
+        for t in MORNING:
+            senses[t] = peak(6.0)
+        for t in EVENING:
+            senses[t] = peak(19.0)
         for k, mode in self.stim.items():
             if k in TEACHING:
                 continue
@@ -292,6 +316,7 @@ class Sim:
         self.hurt += 0.35 * (min(1.0, max(level('pain_bitter'), level('pain_threat'))) - self.hurt)
         cmds = {k: float(rates[ix].mean()) if len(ix) else 0.0 for k, ix in self.cmd_idx.items()}
         cmds['feed'], cmds['escape'] = eat, run
+        self.song = w.singing()                                          # before she can jump away from it
         events = w.react(eat, run, sense['touch'], self.hurt, self.values,
                          {'back': cmds['back'], 'fwd': cmds['fwd'], 'turn': cmds['left'] - cmds['right']})
         self.budget += (CHUNK_MS / 1000) / SPEEDS[self.speed][1]   # walking steps between brain updates
@@ -320,7 +345,9 @@ class Sim:
             'why': self.explain(eat, run), 'events': events, 'new_missions': new, 'score': self.score,
             'missions': [[m, title, how, pts, m in self.done] for m, title, how, pts in MISSIONS],
             'lit': lit.tolist(), 'probing': w.probing, 'stims': self.stim, 'log': list(self.log),
-            'hunger': round(w.hunger, 3), 'motor': w.motor or '', 'turning': w.turning or '',
+            'hunger': round(w.hunger, 3), 'clock': round(w.clock, 2), 'day': w.day, 'night': w.night(),
+            'asleep': w.asleep, 'sleep': round(w.pressure, 3), 'keep_awake': w.keep_awake,
+            'male': [*w.male['pos'], w.male['heading'], w.singing() > 0] if w.male else [], 'motor': w.motor or '', 'turning': w.turning or '',
             'cmds': [[label, round(cmds[k])] for k, _, label in COMMANDS],
             'drugs': self.drug, 'lesions': self.lesion,
             'rec': [[i, str(b.label[i]), round(float(rates[i]))] for i in self.pins], 'raster': self.raster(rates),
@@ -350,6 +377,8 @@ class Sim:
             'false_memory': self.values.get('musty', 0) >= 0.2,
             'moonwalk': w.motor == 'back' and self.stim['mdn'] == 'on',
             'circle': w.turns >= 8,
+            'sleep': w.asleep, 'deprive': w.pressure >= 1.2,
+            'serenade': 'escape' in events and self.song > 0 and w.shadow is None and self.stim['gf'] != 'on',
             'sated': self.sated_run >= 5,                         # tasted the sugar and turned it down
         }
         for m, title, _, pts in MISSIONS:
@@ -370,6 +399,12 @@ class Sim:
         w = self.world
         if 'escape' in events:
             self.note_event('giant fiber fired: it jumped away')
+        if 'fell_asleep' in events:
+            self.note_event(f'fell asleep (sleep need {100 * w.pressure:.0f}%)')
+        if 'woke' in events:
+            self.note_event('woke up')
+        if 'escape' in events and self.song:
+            self.note_event('his song drove her escape neuron')
         if 'back' in events:
             self.note_event('MDN fired: it walks backward')
         if 'fwd' in events:
@@ -415,6 +450,15 @@ class Sim:
             out.append('Punishment dopamine: it is learning the smell around it means pain.')
         elif self.teach[0] and w.odor_levels():
             out.append('Reward dopamine: it is learning the smell around it means food.')
+        if w.asleep:
+            out.append(f'It is asleep: sleeping flies respond less, so its senses reach the brain at 30%. Sleep need '
+                       f'{100 * w.pressure:.0f}%, falling. (Sleep is an added layer; its R2 sleep-drive neurons glow with it.)')
+        elif w.pressure > 1.0:
+            out.append(f'It is sleep-deprived (sleep need {100 * w.pressure:.0f}%): sluggish, and its senses are dulled.')
+        if w.male is not None:
+            out.append('A male is courting her (scripted). His wing song reaches her hearing organ and his cVA pheromone '
+                       'her antenna. In this model the song excites her escape neuron; her courtship-decision neurons '
+                       '(pC1) stay quiet.' if w.singing() else 'A male is following her (scripted).')
         if w.motor == 'back':
             out.append('Its moonwalker neurons (MDN) fire: in real flies they reverse the legs and it backs away.')
         elif w.motor == 'fwd':
@@ -496,6 +540,30 @@ def self_check():
     info = s.inspect(int(s.b.groups['MN9'][0]))
     assert info['label'] == 'MN9' and info['in'], info
     print('inspect MN9:', info['nt'], info['class'], 'inputs', info['in'][:3])
+    # sleep: keep it awake past 120%, then let it sleep
+    s.command({'cmd': 'scene', 'name': 'roam'})
+    s.world.walking = False
+    s.world.pressure = 1.19
+    s.command({'cmd': 'action', 'name': 'awake'})
+    for _ in range(40):
+        st = s.step()
+    assert 'deprive' in s.done and not st['asleep'], ('deprive', st['sleep'], st['doing'])
+    s.command({'cmd': 'action', 'name': 'awake'})
+    for _ in range(40):
+        st = s.step()
+    assert 'sleep' in s.done and st['asleep'], ('sleep', st['sleep'], st['doing'])
+    s.world.asleep, s.world.pressure = False, 0.2
+    # the male: his song reaches her hearing organ
+    s.command({'cmd': 'action', 'name': 'male'})
+    jo = 0.0
+    for _ in range(10):
+        s.world.male['pos'] = (s.world.fly[0] + 1, s.world.fly[1])     # right beside her (she may jump away)
+        st = s.step()
+        jo = max(jo, max(b.type_rate(s.rates, t) for t in s.stim_types['sound_n']))
+    print('male singing:', st['male'], 'hearing organ', round(jo), 'Hz, escape', st['run'], 'Hz')
+    assert st['male'] and jo > 0, (st['male'], jo)
+    print('serenade mission:', 'serenade' in s.done)
+    s.command({'cmd': 'action', 'name': 'male'})
     # drugs: picrotoxin removes most inhibition, so the same stimulus spreads much further
     s.command({'cmd': 'scene', 'name': 'roam'})
     s.world.walking = False

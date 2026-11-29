@@ -39,6 +39,10 @@ var fly: Node3D
 var parts := {}
 var legs := []
 var wings := []
+var sun: DirectionalLight3D
+var world_env: Environment
+var male: Node3D
+var male_wing: Node3D
 var hop := 0.0
 var walk_phase := 0.0
 var last_fly := Vector2(-1, -1)
@@ -88,6 +92,11 @@ func _ready() -> void:
             PORT = int(a.substr(5))
     build_world()
     build_fly()
+    male = fly.duplicate()                                   # the courting male: smaller, same build
+    male.scale = Vector3.ONE * 1.15
+    male.visible = false
+    add_child(male)
+    male_wing = male.get_child(fly.get_children().find(wings[1][0]))
     build_threat()
     build_ui()
     tcp.connect_to_host(HOST, PORT)
@@ -215,7 +224,9 @@ func build_world() -> void:
     var we := WorldEnvironment.new()
     we.environment = env
     add_child(we)
+    world_env = env
     var key := DirectionalLight3D.new()
+    sun = key
     key.rotation_degrees = Vector3(-58, 30, 0)
     key.light_energy = 1.25
     key.shadow_enabled = true
@@ -480,6 +491,8 @@ func animate(delta: float) -> void:
         var p := fly.position.lerp(target, clampf(delta * 8.0, 0.0, 1.0))
         hop = max(0.0, hop - delta * 1.6)
         p.y = sin(hop * PI) * 2.2 if hop > 0.0 else 0.0
+        if st["asleep"]:
+            p.y -= 0.07                                        # resting low on its legs
         fly.position = p
         fly.rotation.y = lerp_angle(fly.rotation.y, yaw, clampf(delta * 9.0, 0.0, 1.0))
         if moving:
@@ -488,6 +501,17 @@ func animate(delta: float) -> void:
             var tri := 1.0 if (l[2] + (1 if l[1] > 0 else 0)) % 2 == 0 else -1.0
             l[0].rotation.y = sin(walk_phase) * 0.4 * tri if moving else lerpf(l[0].rotation.y, 0.0, delta * 8.0)
             l[0].rotation.x = max(0.0, sin(walk_phase + 1.57)) * 0.15 * tri * l[1] if moving else 0.0
+        var hh := float(st["clock"])                        # lights fade at dusk and come up at dawn
+        var light := clampf(minf(hh - 5.5, 20.5 - hh), 0.0, 1.0)
+        sun.light_energy = lerpf(0.18, 1.25, light)
+        world_env.ambient_light_energy = lerpf(0.1, 0.45, light)
+        var mv: Array = st["male"]
+        male.visible = not mv.is_empty()
+        if male.visible:
+            male.position = male.position.lerp(cell_pos(mv[0], mv[1]), clampf(delta * 6.0, 0.0, 1.0))
+            var md: Vector2 = DIRS[int(mv[2])]
+            male.rotation.y = lerp_angle(male.rotation.y, -atan2(md.y, md.x), clampf(delta * 8.0, 0.0, 1.0))
+            male_wing.rotation.y = (-1.3 + sin(Time.get_ticks_msec() * 0.25) * 0.06) if mv[3] else 0.0
         var flutter: bool = float(st["shadow"]) >= 0.0 or int(st["escaped"]) > 0 or hop > 0.0
         for wg in wings:
             wg[0].rotation.x = (sin(Time.get_ticks_msec() * 0.08) * 0.7 * wg[1]) if flutter else 0.08 * wg[1]
@@ -781,7 +805,8 @@ func build_ui() -> void:
     lbox.add_child(caps("Interact"))
     var actions := [["Give sugar", "sugar"], ["Give salt", "salt"], ["Give water", "water"], ["Give bitter poison", "bitter"],
                     ["Scare once", "scare"], ["Keep scaring", "keep"], ["Cover its mouth", "mouth"], ["Glass in front of food", "glass"],
-                    ["Take the food away", "take"], ["Forget what it learned", "forget"]]
+                    ["Take the food away", "take"], ["Forget what it learned", "forget"],
+                    ["Bring in a male / send him away", "male"], ["Keep it awake on / off", "awake"]]
     for a in actions:
         var nm: String = a[1]
         lbox.add_child(button(a[0], func(): send({"cmd": "action", "name": nm})))
@@ -940,7 +965,7 @@ func build_ui() -> void:
     var meters := HBoxContainer.new()
     meters.add_theme_constant_override("separation", 22)
     bbox.add_child(meters)
-    for mt in [["Eat", "eat"], ["Run", "run"], ["Pleasure", "joy"], ["Pain", "hurt"], ["Frustration", "frus"], ["Hunger", "hunger"]]:
+    for mt in [["Eat", "eat"], ["Run", "run"], ["Pleasure", "joy"], ["Pain", "hurt"], ["Frustration", "frus"], ["Hunger", "hunger"], ["Sleep need", "sleep"]]:
         var col := VBoxContainer.new()
         col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
         col.add_theme_constant_override("separation", 4)
@@ -1210,7 +1235,8 @@ func celebrate(title: String) -> void:
 func update_ui(m: Dictionary) -> void:
     ui.score.text = "%d" % int(m["score"])
     var slow := float(m["slow"])
-    ui.clock.text = "%.1f s   ·   %s   ·   %d neurons firing   ·   %s" % [float(m["t"]), "real time" if slow < 1.15 else "%.1fx slower than real time" % slow, int(m["firing"]), str(m["speed"])]
+    var hh := float(m["clock"])
+    ui.clock.text = "day %d  %02d:%02d %s   ·   " % [int(m["day"]), int(hh), int(fmod(hh, 1.0) * 60.0), "night" if m["night"] else "day"] + "%.1f s   ·   %s   ·   %d neurons firing   ·   %s" % [float(m["t"]), "real time" if slow < 1.15 else "%.1fx slower than real time" % slow, int(m["firing"]), str(m["speed"])]
     var eat := float(m["eat"])
     var run := float(m["run"])
     ui.bar_eat.value = clampf(eat / 1.5, 0, 100)
@@ -1222,7 +1248,7 @@ func update_ui(m: Dictionary) -> void:
         var hz := int(c[1])
         cm += "[color=%s]%4d Hz[/color]   %s\n" % ["#ffd60a" if hz >= 30 else ("#e9e9ec" if hz > 0 else "#5c5c64"), hz, c[0]]
     ui.cmds.text = cm
-    for k in ["joy", "hurt", "frus", "hunger"]:
+    for k in ["joy", "hurt", "frus", "hunger", "sleep"]:
         ui["bar_" + k].value = float(m[k]) * 100.0
         ui["val_" + k].text = "%d%%" % int(float(m[k]) * 100.0)
     ui.why.text = str(m["why"])
@@ -1294,6 +1320,8 @@ func run_test(delta: float) -> void:
             get_tree().quit()
         return
     var steps := [[1.0, {"cmd": "action", "name": "sugar"}], [9.0, {"cmd": "action", "name": "scare"}]]
+    if "male" in OS.get_cmdline_user_args() and test_t - delta < 1.5 and test_t >= 1.5:
+        send({"cmd": "action", "name": "male"})
     if "heatlamp" in OS.get_cmdline_user_args() and test_t - delta < 1.5 and test_t >= 1.5 and not st.is_empty():
         send({"cmd": "place", "kind": "heat", "x": int(st["fly"][0]) + 3, "y": int(st["fly"][1]) - 2})
         send({"cmd": "place", "kind": "cold", "x": int(st["fly"][0]) - 4, "y": int(st["fly"][1]) + 2})

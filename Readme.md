@@ -24,6 +24,8 @@
 | **Drug it** | Picrotoxin (low dose, or a seizure dose that floods the brain with activity), alcohol and octopamine change whole-brain excitation, inhibition and sensory gain. |
 | **Lesion it** | Remove the mushroom bodies (no more learning), all dopamine neurons, the central complex, or either optic lobe, and see which missions break. |
 | **Record from it** | Put electrodes on up to six neurons: live firing traces, a raster of that cell type, and CSV export for your own analysis. |
+| **Day, night and sleep** | A 4-minute day. A calm fly falls asleep (sooner at night), senses less while asleep, and wakes when disturbed. Keep it awake and it gets sluggish, then sleeps longer to recover. Its R2 sleep-drive neurons and its morning and evening clock neurons are driven along with it. |
+| **A courting male** | Bring in a male who follows her and sings. His song reaches her hearing organ and his cVA pheromone her antenna; in this model the song startles her into jumping away. |
 | **Teach it** | Pair smells with reward or punishment. Its mushroom body learns, and it will steer toward or away from that smell later. |
 | **Feelings, carefully** | Pleasure and pain meters read out neurons that fire only for good or only for bad stimuli. Hunger changes how its taste neurons respond. |
 | **Missions** | A checklist of experiments to try, from "Feed the fly" to "Implant a memory" and "Puppet steering". |
@@ -97,10 +99,17 @@ What is added on top, and labelled as such in the game:
   (Inagaki et al. 2012, 2014). Modelled as input gain.
 - **Pleasure and pain.** We can't ask a fly what it feels. The meters show neurons that fire only for
   good tastes, or only for bitter or a looming threat.
+- **Sleep.** Sleep need, falling asleep, the dulled senses and the recovery sleep are rules, not wiring.
+  The real sleep-drive (ER5, the R2 ring neurons) and clock neurons (s-LNv, l-LNv, LNd) are driven by
+  sleep need and time of day so you can see them, but in this model they barely affect anything else.
+- **The male** is scripted. Only her response is the brain: his song drives her hearing organ at about
+  360 Hz and her escape neuron to about 60 Hz. Her courtship-decision neurons (pC1, vpoEN) never respond.
 - **Frustration.** Not in the wiring at all; a game layer that builds when the brain says eat but
   the mouth is covered.
 
-Known gaps: there is no ventral nerve cord and no body feedback, so most senses (heat, wind, most
+Known gaps: an its-eye view was tested and dropped. Light reaches the first relay layer of the optic
+lobe (L1, L2) and stops there, so pictures cannot drive the motion or looming detectors in this
+model. There is no ventral nerve cord and no body feedback, so most senses (heat, wind, most
 smells) reach the brain's descending neurons only weakly and cannot move the legs on their own.
 
 ## Files

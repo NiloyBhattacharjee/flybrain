@@ -3,6 +3,8 @@
 One call to step() = 50 ms of brain time: the fly senses its world, the brain runs, the fly reacts and
 walks. Uses the same world rules as the terminal Lab (lab.World) and the same brain (fastbrain).
 """
+import csv
+import os
 import time
 from collections import deque
 
@@ -62,6 +64,24 @@ STIM = [  # key, label, neuron types (or prefix*), what it is
     ('dna02_r', 'Steering, right DNa02', ['DNa02@right'], 'decisions'),
 ]
 TEACHING = ('reward', 'punish')
+# drugs: whole-brain changes, as multipliers on excitatory synapses, inhibitory synapses and sensory drive
+DRUGS = [  # key, label, excitation, inhibition, sensory gain, what it does
+    ('picrotoxin', 'Picrotoxin, low dose', 1.0, 0.5, 1.0,
+     'blocks half of all inhibition (GABA-A and glutamate-gated chloride channels): responses spread further'),
+    ('seizure', 'Picrotoxin, seizure dose', 1.0, 0.2, 1.0,
+     'blocks 80% of inhibition: activity floods the brain. Heavy: the simulation runs about 20x slower'),
+    ('alcohol', 'Alcohol', 0.75, 1.3, 1.0, 'weaker excitation, stronger inhibition (approximation)'),
+    ('octopamine', 'Octopamine', 1.1, 1.0, 1.6, 'arousal: senses hit harder (approximation)'),
+]
+# region lesions: whole populations silenced at once
+LESIONS = [  # key, label
+    ('mb', 'Mushroom bodies (all Kenyon cells)'),
+    ('dan', 'All dopamine neurons'),
+    ('cx', 'Central complex (navigation)'),
+    ('optic_l', 'Left optic lobe'),
+    ('optic_r', 'Right optic lobe'),
+]
+MAX_PINS, RASTER_MAX = 6, 48
 # what its brain is telling its body: descending and motor neurons read out every step
 COMMANDS = [('feed', 'MN9', 'eat (MN9)'), ('escape', 'DNp01', 'escape (giant fiber)'), ('back', 'MDN', 'backward (MDN)'),
             ('fwd', 'DNp09', 'forward (DNp09)'), ('left', 'DNa02@left', 'steer left (DNa02 L)'),
@@ -98,11 +118,20 @@ class Sim:
                 self.cat[self.stim_idx[k[0]]] = 6
         self.nt, self.cls = annotation(brain.ids, 'top_nt'), annotation(brain.ids, 'cell_class')
         self.rates = np.zeros(brain.n)
+        self.drug = {k: False for k, *_ in DRUGS}
+        self.lesion = {k: False for k, _ in LESIONS}
+        self.pins, self.rec = [], deque(maxlen=6000)            # recording electrodes; 5 minutes of history
         self.stim = {k: 'off' for k, *_ in STIM}               # off | on | silenced
         self.log = deque(maxlen=7)
         self.was = {'eating': False, 'teach': (0.0, 0.0)}
         regions = super_classes(brain.ids)
         self.region = np.array([REGIONS.index(r) if r in REGIONS else len(REGIONS) - 1 for r in regions], np.int8)
+        optic = self.region == REGIONS.index('optic')
+        kc = np.array([str(l).startswith('KC') for l in brain.label])
+        self.lesion_idx = {'mb': np.flatnonzero(kc), 'dan': np.flatnonzero(self.nt == 'dopamine'),
+                           'cx': np.flatnonzero(self.cls == 'CX'),
+                           'optic_l': np.flatnonzero(optic & (brain.side == 'left')),
+                           'optic_r': np.flatnonzero(optic & (brain.side == 'right'))}
         drive = [t.split('@')[0] for k, ts in self.stim_types.items() if k not in TEACHING for t in ts]
         brain.live_start(list(dict.fromkeys(SENSOR_TYPES + drive)))
 
@@ -154,6 +183,32 @@ class Sim:
             label = next(l for k, l, *_ in STIM if k == name)
             self.note_event({'on': f'you switched on: {label}', 'silenced': f'you silenced: {label}',
                              'off': f'back to normal: {label}'}[new])
+        elif cmd == 'drug' and name in self.drug:
+            self.drug[name] = not self.drug[name]
+            ge, gi, gs = 1.0, 1.0, 1.0
+            for k, label, e, i, s, _ in DRUGS:
+                if self.drug[k]:
+                    ge, gi, gs = ge * e, gi * i, gs * s
+            if hasattr(self.b, 'gain'):
+                self.b.gain[:] = (ge, gi)
+                self.b.input_gain = gs
+            label, what = next((l, w) for k, l, *_, w in DRUGS if k == name)
+            self.note_event(f'{label} {"given" if self.drug[name] else "washed out"}: {what}')
+        elif cmd == 'lesion_region' and name in self.lesion and hasattr(self.b, 'silence_idx'):
+            self.lesion[name] = not self.lesion[name]
+            self.b.silence_idx(self.lesion_idx[name], self.lesion[name])
+            label = dict(LESIONS)[name]
+            self.note_event(f'{"lesioned" if self.lesion[name] else "restored"}: {label} '
+                            f'({len(self.lesion_idx[name]):,} neurons)')
+        elif cmd == 'pin':
+            i = int(c['i'])
+            if i in self.pins:
+                self.pins.remove(i)
+            elif len(self.pins) < MAX_PINS:
+                self.pins.append(i)
+            return self.inspect(i)
+        elif cmd == 'export':
+            return self.export()
         elif cmd == 'inspect':
             return self.inspect(int(c['i']))
         elif cmd == 'lesion' and hasattr(self.b, 'silence_idx'):         # silence one neuron, or bring it back
@@ -162,6 +217,22 @@ class Sim:
             self.b.silence_idx([i], on)
             self.note_event(f'{"you silenced" if on else "you restored"} one neuron: {self.b.label[i]}')
             return self.inspect(i)
+
+    def export(self):
+        """Write the recording to recordings/*.csv: time, then one column of firing rate per electrode."""
+        if not self.rec:
+            self.note_event('nothing recorded yet: pin a neuron first')
+            return None
+        cols = list(dict.fromkeys(i for _, row in self.rec for i in row))
+        os.makedirs('recordings', exist_ok=True)
+        path = os.path.join('recordings', time.strftime('rec_%Y%m%d_%H%M%S.csv'))
+        with open(path, 'w', newline='') as f:
+            out = csv.writer(f)
+            out.writerow(['time_s'] + [f'{self.b.label[i]}_{self.b.ids[i]}_Hz' for i in cols])
+            for t, row in self.rec:
+                out.writerow([f'{t:.2f}'] + [row.get(i, '') for i in cols])
+        self.note_event(f'saved {len(self.rec)} samples to {path}')
+        return None
 
     def inspect(self, i):
         """Who one neuron is, how fast it fires now, and its strongest partners in the wiring."""
@@ -179,6 +250,7 @@ class Sim:
         return {'type': 'neuron', 'i': i, 'id': str(b.ids[i]), 'label': str(b.label[i]),
                 'region': REGIONS[self.region[i]], 'class': str(self.cls[i]), 'side': str(b.side[i]),
                 'nt': str(self.nt[i]), 'rate': round(float(self.rates[i])), 'silenced': i in getattr(b, 'muted', {}),
+                'pinned': i in self.pins,
                 'n_out': int(round(np.abs(b.w0[out]).sum() / W_SYN)), 'n_in': int(round(np.abs(b.w0[into]).sum() / W_SYN)),
                 'out': top(b.post[out], b.w0[out]), 'in': top(pre, b.w0[into])}
 
@@ -206,6 +278,8 @@ class Sim:
                     senses.pop(t, None)
         rates = b.live_step(senses, CHUNK_MS, *teach)
         self.rates = rates
+        if self.pins:
+            self.rec.append((self.t, {i: round(float(rates[i])) for i in self.pins}))
         self.values, self.teach = b.odor_values() if hasattr(b, 'ls') else {}, teach
         spent = time.perf_counter() - t0
         self.t += CHUNK_MS / 1000
@@ -248,7 +322,17 @@ class Sim:
             'lit': lit.tolist(), 'probing': w.probing, 'stims': self.stim, 'log': list(self.log),
             'hunger': round(w.hunger, 3), 'motor': w.motor or '', 'turning': w.turning or '',
             'cmds': [[label, round(cmds[k])] for k, _, label in COMMANDS],
+            'drugs': self.drug, 'lesions': self.lesion,
+            'rec': [[i, str(b.label[i]), round(float(rates[i]))] for i in self.pins], 'raster': self.raster(rates),
         }
+
+    def raster(self, rates):
+        """Which cells of the last pinned neuron's type fired in this 50 ms: one character per cell."""
+        if not self.pins:
+            return {}
+        t = self.b.label[self.pins[-1]]
+        ix = self.b.groups.get(t, np.array([self.pins[-1]]))[:RASTER_MAX]
+        return {'type': str(t), 'n': int(len(self.b.groups.get(t, ix))), 'spk': ''.join('1' if rates[i] > 0 else '0' for i in ix)}
 
     def check_missions(self, events, eat):
         w, got = self.world, []
@@ -412,6 +496,35 @@ def self_check():
     info = s.inspect(int(s.b.groups['MN9'][0]))
     assert info['label'] == 'MN9' and info['in'], info
     print('inspect MN9:', info['nt'], info['class'], 'inputs', info['in'][:3])
+    # drugs: picrotoxin removes most inhibition, so the same stimulus spreads much further
+    s.command({'cmd': 'scene', 'name': 'roam'})
+    s.world.walking = False
+    s.command({'cmd': 'stim', 'name': 'sugar_n', 'mode': 'on'})
+    calm = np.mean([(s.step(), int((s.rates > 0).sum()))[1] for _ in range(10)])
+    s.command({'cmd': 'drug', 'name': 'seizure'})
+    t0 = time.perf_counter()
+    wild = np.mean([(s.step(), int((s.rates > 0).sum()))[1] for _ in range(10)])
+    print(f'picrotoxin: {calm:.0f} -> {wild:.0f} neurons firing per 50 ms; {(time.perf_counter() - t0) / 10 * 1000:.0f} ms per step')
+    assert wild > 1.5 * calm, (calm, wild)
+    s.command({'cmd': 'drug', 'name': 'seizure'})
+    s.command({'cmd': 'stim', 'name': 'sugar_n', 'mode': 'on'})
+    # lesion: no Kenyon cells, no learning
+    s.b.forget()
+    s.command({'cmd': 'lesion_region', 'name': 'mb'})
+    s.command({'cmd': 'stim', 'name': 'fruity_n', 'mode': 'on'})
+    s.command({'cmd': 'stim', 'name': 'reward', 'mode': 'on'})
+    for _ in range(20):
+        st = s.step()
+    assert abs(st['values'].get('fruity', 0)) < 0.05, ('learned without a mushroom body', st['values'])
+    s.command({'cmd': 'lesion_region', 'name': 'mb'})
+    s.command({'cmd': 'stim', 'name': 'reward', 'mode': 'on'})
+    s.command({'cmd': 'stim', 'name': 'fruity_n', 'mode': 'on'})
+    # recording
+    s.command({'cmd': 'pin', 'i': int(s.b.groups['MN9'][0])})
+    for _ in range(5):
+        st = s.step()
+    assert st['rec'] and st['raster']['spk'], st['rec']
+    print('recording:', st['rec'], st['raster'])
     print('log:', st['log'][:4])
     print('sim OK: missions', sorted(s.done), 'score', s.score, 'state keys', len(st))
 

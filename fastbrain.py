@@ -67,7 +67,7 @@ def _advance(i, n, u, g, a, ea, tau_a, last, rfc, tupd):
 
 
 @njit(cache=True)
-def _simulate(steps, step0, u, g, a, ea, ka, tau_a, ainc, last, rfc, tupd, ptr, post, w, targets, p, A, na, active,
+def _simulate(steps, step0, u, g, a, ea, ka, tau_a, ainc, last, rfc, tupd, ptr, post, w, gain, targets, p, A, na, active,
               ring, ring_len, spk, counts):
     """The whole step loop, compiled. Same order as Brian2: update -> threshold -> deliver -> reset.
 
@@ -116,7 +116,8 @@ def _simulate(steps, step0, u, g, a, ea, ka, tau_a, ainc, last, rfc, tupd, ptr, 
                 if n - last[i] >= rfc[i]:                     # refractory neurons ignore input (as in Brian2)
                     if not active[i]:
                         _advance(i, n, u, g, a, ea, tau_a, last, rfc, tupd)
-                    g[i] += w[q]
+                    x = w[q]
+                    g[i] += x * (gain[0] if x > 0.0 else gain[1])
                     if not active[i] and u[i] + KMAX * max(g[i], 0.0) >= V_TH - 1e-6:
                         active[i] = True
                         A[na] = i
@@ -187,12 +188,14 @@ class FastBrain(Atlas):
         self.ring_len = np.zeros(DELAY, np.int64)
         self.spk = np.zeros(self.n, np.int64)
         self.step_n = 0
+        self.gain = np.ones(2)          # excitatory, inhibitory synapse multipliers (drugs change these)
+        self.input_gain = 1.0           # sensory drive multiplier
 
     def run(self, steps, rates=None):
         """Advance `steps` of 0.1 ms. rates: per-target Hz (aligned with self.targets). Returns spike counts."""
         counts = np.zeros(self.n, np.int64)
-        p = np.zeros(len(self.targets)) if rates is None else np.asarray(rates, float) * DT / 1000
-        self.na = _simulate(steps, self.step_n, self.u, self.g, self.a, self.ea, self.ka, self.tau_a, self.ainc, self.last, self.rfc, self.tupd, self.ptr, self.post, self.w,
+        p = np.zeros(len(self.targets)) if rates is None else np.asarray(rates, float) * DT / 1000 * self.input_gain
+        self.na = _simulate(steps, self.step_n, self.u, self.g, self.a, self.ea, self.ka, self.tau_a, self.ainc, self.last, self.rfc, self.tupd, self.ptr, self.post, self.w, self.gain,
                             self.targets, p, self.A, self.na, self.active, self.ring, self.ring_len, self.spk, counts)
         self.step_n += steps
         return counts
@@ -218,7 +221,7 @@ class FastBrain(Atlas):
         return counts / (ms_run / 1000)
 
     # ---- learning in the mushroom body
-    def enable_learning(self, odors, rate=0.08, recovery=2e-4, floor=0.1):
+    def enable_learning(self, odors, rate=0.08, recovery=2e-4, floor=0.1, extinction=0.01):
         """Dopamine-gated plasticity at Kenyon cell -> mushroom body output neuron (KC->MBON) synapses.
 
         Each MBON is labelled by the dopamine neurons wired onto it in the connectome: mostly
@@ -245,7 +248,7 @@ class FastBrain(Atlas):
         self.ls = np.flatnonzero(is_kc[pre_of] & is_mbon[self.post] & (tot[self.post] > 0))
         self.ls_pre, self.ls_post = pre_of[self.ls], self.post[self.ls].astype(np.int64)
         self.w = self.w0.copy()
-        self.learn_rate, self.recovery, self.floor = rate, recovery, floor
+        self.learn_rate, self.recovery, self.floor, self.extinction = rate, recovery, floor, extinction
         self.is_kc, self.is_mbon = is_kc, is_mbon
         self.odor_kc = {}
         for name, types in odors.items():
@@ -261,26 +264,39 @@ class FastBrain(Atlas):
         ls = self.ls
         w0 = self.w0[ls]
         self.w[ls] += (w0 - self.w[ls]) * self.recovery                          # memories slowly fade
-        if reward or punish:
+        if not (reward or punish):
+            on = kc_spiked[self.ls_pre]                                          # smelled with nothing following:
+            if on.any():                                                         # extinction undoes part of the memory
+                idx = ls[on]
+                self.w[idx] += (w0[on] - self.w[idx]) * self.extinction
+        else:
             on = kc_spiked[self.ls_pre]
             if on.any():
                 post = self.ls_post[on]
                 cut = self.learn_rate * (reward * self.rew_gain[post] + punish * self.pun_gain[post])
                 idx = ls[on]
                 self.w[idx] = np.maximum(self.w[idx] * (1 - cut), w0[on] * self.floor)
+        if getattr(self, 'muted', None):                                         # silenced cells stay silent
+            self.w[ls[self.muted_mask()[self.ls_pre]]] = 0.0
 
     def odor_values(self):
         """What each odor has come to mean: -1 (learned bad) .. +1 (learned good), 0 = no memory."""
         ls, out = self.ls, {}
         change = (self.w0[ls] - self.w[ls]) / np.maximum(self.w0[ls], 1e-9)     # depression 0..1
+        alive = ~self.muted_mask()[self.ls_pre]                                  # silenced synapses hold no memory
         for name, kcs in self.odor_kc.items():
-            on = kcs[self.ls_pre]
+            on = kcs[self.ls_pre] & alive
             if not on.any():
                 out[name] = 0.0
                 continue
             sign = self.mbon_sign[self.ls_post[on]]
             out[name] = float(np.clip(2.5 * (change[on] * sign).sum() / max(1, on.sum()), -1, 1))
         return out
+
+    def muted_mask(self):
+        m = np.zeros(self.n, bool)
+        m[list(getattr(self, 'muted', {}))] = True
+        return m
 
     def forget(self):
         self.w = self.w0.copy()

@@ -62,6 +62,13 @@ var stim_buttons := {}
 var fly_cam: Camera3D
 var brain_pos := PackedVector3Array()
 var sel_neuron := -1
+var drug_buttons := {}
+var lesion_buttons := {}
+var rec_hist := {}        # pinned neuron -> recent firing rates (Hz), one per 50 ms
+var raster_hist := []     # recent spike patterns of the last pinned neuron's type
+var raster_type := ""
+const TRACE_COL := ["#ffd60a", "#19c2b0", "#ff5ad1", "#6f8dff", "#ff5a4a", "#9be15d"]
+const HIST_N := 200       # 10 s of history
 
 var ui := {}
 var tool := ""
@@ -364,7 +371,7 @@ func on_init(m: Dictionary) -> void:
     H = int(m["h"])
     build_arena()
     build_brain(m["pos"], m["cat"], m["region"])
-    build_stim(m["stim"])
+    build_stim(m["stim"], m["drugs"], m["lesions"])
 
 
 func on_events(m: Dictionary) -> void:
@@ -829,7 +836,7 @@ func build_ui() -> void:
     ui.big_brain.visible = false
     root.add_child(ui.big_brain)
     ui.big_note = label("click a neuron to inspect it   ·   right-drag to turn   ·   wheel to zoom   ·   B to go back", DIM, 11)
-    ui.big_note.position = Vector2(610, 722)
+    ui.big_note.position = Vector2(610, 746)
     ui.big_note.visible = false
     root.add_child(ui.big_note)
     ui.big_legend = rich(11)
@@ -844,7 +851,7 @@ func build_ui() -> void:
     # the neuron inspector: who it is, what it does now, who it talks to
     ui.inspector = PanelContainer.new()
     ui.inspector.add_theme_stylebox_override("panel", flat("#0c0c10ee", LINE, 3, 12))
-    ui.inspector.position = Vector2(880, 170)
+    ui.inspector.position = Vector2(880, 102)
     ui.inspector.custom_minimum_size = Vector2(320, 0)
     ui.inspector.visible = false
     root.add_child(ui.inspector)
@@ -858,8 +865,38 @@ func build_ui() -> void:
     ui.lesion_btn = button("silence this neuron", func(): send({"cmd": "lesion", "i": sel_neuron}))
     ui.lesion_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
     irow.add_child(ui.lesion_btn)
+    ui.pin_btn = button("record", func(): send({"cmd": "pin", "i": sel_neuron}))
+    irow.add_child(ui.pin_btn)
     irow.add_child(button("close", func(): close_neuron()))
     ibox.add_child(irow)
+    # electrodes: live firing traces of pinned neurons and a raster of the last one's cell type
+    ui.rec = PanelContainer.new()
+    ui.rec.add_theme_stylebox_override("panel", flat("#0c0c10ee", LINE, 3, 10))
+    ui.rec.position = Vector2(604, 520)
+    ui.rec.custom_minimum_size = Vector2(596, 0)
+    ui.rec.visible = false
+    root.add_child(ui.rec)
+    var rv := VBoxContainer.new()
+    rv.add_theme_constant_override("separation", 4)
+    ui.rec.add_child(rv)
+    var rhead := HBoxContainer.new()
+    rhead.add_child(caps("Electrodes   (last 10 s)"))
+    var rgap := Control.new()
+    rgap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    rhead.add_child(rgap)
+    rhead.add_child(button("save CSV", func(): send({"cmd": "export"})))
+    rv.add_child(rhead)
+    ui.traces = Control.new()
+    ui.traces.custom_minimum_size = Vector2(572, 104)
+    rv.add_child(ui.traces)
+    ui.raster_lbl = label("", DIM, 10)
+    rv.add_child(ui.raster_lbl)
+    ui.raster = TextureRect.new()
+    ui.raster.custom_minimum_size = Vector2(572, 48)
+    ui.raster.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+    ui.raster.stretch_mode = TextureRect.STRETCH_SCALE
+    ui.raster.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+    rv.add_child(ui.raster)
     ui.fly_frame = PanelContainer.new()
     ui.fly_frame.add_theme_stylebox_override("panel", flat("#0c0c10", LINE, 3, 2))
     ui.fly_frame.position = Vector2(288, 540)
@@ -1012,8 +1049,66 @@ func show_neuron(m: Dictionary) -> void:
         t += "%s   [color=%s]%d syn, %s[/color]\n" % [row[0], DIM, int(row[1]), row[2]]
     ui.neuron.text = t
     ui.lesion_btn.text = "restore this neuron" if m["silenced"] else "silence this neuron"
+    ui.pin_btn.text = "stop recording" if m["pinned"] else "record"
     ui.inspector.visible = brain_mode
     ui.inspector.reset_size()
+
+
+func update_recorder(m: Dictionary) -> void:
+    var rec: Array = m["rec"]
+    ui.rec.visible = brain_mode and rec.size() > 0
+    var keep := {}
+    for r in rec:
+        var i := int(r[0])
+        keep[i] = true
+        if not rec_hist.has(i):
+            rec_hist[i] = []
+        rec_hist[i].append(float(r[2]))
+        if rec_hist[i].size() > HIST_N:
+            rec_hist[i].pop_front()
+    for i in rec_hist.keys():
+        if not keep.has(i):
+            rec_hist.erase(i)
+    for c in ui.traces.get_children():
+        c.queue_free()
+    if rec.is_empty():
+        return
+    var w := 572.0
+    var lane := 104.0 / rec.size()
+    for k in range(rec.size()):
+        var h: Array = rec_hist[int(rec[k][0])]
+        var top := 50.0
+        for x in h:
+            top = maxf(top, x)
+        var line := Line2D.new()
+        line.width = 1.4
+        line.default_color = Color(TRACE_COL[k % TRACE_COL.size()])
+        for x in range(h.size()):
+            line.add_point(Vector2(w - (h.size() - 1 - x) * w / (HIST_N - 1), lane * (k + 1) - 2.0 - h[x] / top * (lane - 14.0)))
+        ui.traces.add_child(line)
+        var name_l := label("%s   %d Hz" % [rec[k][1], int(rec[k][2])], TRACE_COL[k % TRACE_COL.size()], 10)
+        name_l.position = Vector2(0, lane * k - 2.0)
+        ui.traces.add_child(name_l)
+    var ras: Dictionary = m["raster"]
+    if ras.is_empty():
+        return
+    if ras["type"] != raster_type:
+        raster_type = ras["type"]
+        raster_hist.clear()
+    raster_hist.append(ras["spk"])
+    if raster_hist.size() > HIST_N:
+        raster_hist.pop_front()
+    var rows: int = String(ras["spk"]).length()
+    ui.raster_lbl.text = "raster: %d of the %d %s cells, one row each, a dot per 50 ms with spikes" % [rows, int(ras["n"]), raster_type]
+    var img := Image.create(HIST_N, max(rows, 1), false, Image.FORMAT_RGBA8)
+    img.fill(Color("#0c0c10"))
+    var x0 := HIST_N - raster_hist.size()
+    for x in range(raster_hist.size()):
+        var s: String = raster_hist[x]
+        for y in range(min(rows, s.length())):
+            if s[y] == "1":
+                img.set_pixel(x0 + x, y, Color(1, 1, 1))
+    ui.raster.texture = ImageTexture.create_from_image(img)
 
 
 func close_neuron() -> void:
@@ -1023,9 +1118,27 @@ func close_neuron() -> void:
     sel_neuron = -1
 
 
-func build_stim(groups: Array) -> void:
+func build_stim(groups: Array, drugs: Array, lesions: Array) -> void:
     var sb: VBoxContainer = ui.sbox
     sb.add_child(button("Back to the fly   (B)", func(): toggle_brain_mode()))
+    sb.add_child(spacer(8))
+    sb.add_child(caps("Drugs"))
+    for d in drugs:
+        var key: String = d[0]
+        var b := button(d[1], func(): send({"cmd": "drug", "name": key}))
+        sb.add_child(b)
+        var what := label(d[2], DIM, 10)
+        what.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+        what.custom_minimum_size.x = 200
+        sb.add_child(what)
+        drug_buttons[key] = b
+    sb.add_child(spacer(8))
+    sb.add_child(caps("Lesions"))
+    for l in lesions:
+        var key: String = l[0]
+        var b := button(l[1], func(): send({"cmd": "lesion_region", "name": key}))
+        sb.add_child(b)
+        lesion_buttons[key] = b
     sb.add_child(spacer(8))
     sb.add_child(caps("Stimulate its brain"))
     sb.add_child(label("Switch real neuron groups on, or silence\nthem, and watch what spreads and what\nthe fly does. This is optogenetics.", DIM, 11))
@@ -1130,6 +1243,11 @@ func update_ui(m: Dictionary) -> void:
     mem += "[color=%s]teaching: %s[/color]" % [DIM, "reward dopamine" if teach[0] > 0 else ("punishment dopamine" if teach[1] > 0 else "none")]
     ui.memory.text = mem
     ui.log.text = "\n".join(m["log"])
+    for k in drug_buttons.keys():
+        set_active(drug_buttons[k], m["drugs"].get(k, false))
+    for k in lesion_buttons.keys():
+        set_active(lesion_buttons[k], m["lesions"].get(k, false))
+    update_recorder(m)
     var stims: Dictionary = m["stims"]
     for k in stim_buttons.keys():
         set_active(stim_buttons[k][0], stims.get(k, "off") == "on")
@@ -1145,8 +1263,12 @@ func run_test(delta: float) -> void:
             send({"cmd": "stim", "name": "sugar_n", "mode": "on"})
             send({"cmd": "stim", "name": "heat_n", "mode": "on"})
             send({"cmd": "stim", "name": "mdn", "mode": "on"})
-        if test_t - delta < 2.5 and test_t >= 2.5:
+        if test_t - delta < 1.5 and test_t >= 1.5:
             pick_neuron(ui.big_brain.get_global_rect().get_center() + Vector2(0, 60))
+        if test_t - delta < 1.8 and test_t >= 1.8 and sel_neuron >= 0:
+            send({"cmd": "pin", "i": sel_neuron})
+            send({"cmd": "drug", "name": "octopamine"})
+            send({"cmd": "lesion_region", "name": "mb"})
         if test_t - delta < 4.0 and test_t >= 4.0 and test_shots.size() > 0:
             get_viewport().get_texture().get_image().save_png(test_shots[0])
             send({"cmd": "stim", "name": "gf", "mode": "on"})

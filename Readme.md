@@ -97,6 +97,12 @@ The brain runs in its own process (brainproc.py) so the window and the fly's wal
 on it; the fly walks between brain updates (Speed button: slow / normal / fast) and pauses whenever
 it touches something new or bumps into something, so its brain gets to react.
 
+**Frustration** (an added layer; the wiring itself has no frustration): it builds while the brain
+commands EAT but the mouth is covered, and with every bump into an obstacle. A frustrated fly is
+restless (turns more), pays less attention to taste (its taste input is turned down by up to 60%,
+so you can watch the brain's EAT command fade), and at 80% it gives up and walks away for a while.
+It cools down when the fly eats or nothing bothers it. Try the "Frustration test" scene.
+
 **Pleasure / pain**: we can't ask a fly what it feels. valence.py finds the neurons that fire only
 for good tastes (420) and only for bitter (78) or a looming threat (820); the meters show how lit
 those are. The dopamine reward/punishment cells (PAM/PPL1) aren't used: in this model taste only

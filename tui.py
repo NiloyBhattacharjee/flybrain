@@ -2,10 +2,10 @@
 
 Left: the level. Middle: the fly's brain, every neuron at its real position, drawn in braille;
 neurons that fire flicker at their measured rates. Right: search and readout tables.
-Keys: F5 whisper · w/b/t on a highlighted row = wake/bind/trace · F2 hint · F3 clear · F4 skip.
+Buttons for everything; keys: F5 whisper · w/b/t on a highlighted row · F2 hint · F3 clear · F4 skip.
+FLY LAB (lab.py): a sandbox where the fly senses a little world and its brain reacts live.
 """
 import json
-import math
 from pathlib import Path
 
 import numpy as np
@@ -15,18 +15,17 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widget import Widget
 from textual.widgets import Button, DataTable, Footer, Input, LoadingIndicator, Static
 from textual.worker import get_current_worker
 
 import possession as G
+from brainmap import BrainMap, VOID, AMBER, BONE, DIM, BLOOD
 from brain import Brain                      # import on the main thread: brian2 installs a SIGINT handler on import
 from brian2.utils.logger import BrianLogger
 
 BrianLogger.log_level_error()                # keep brian's warnings from scribbling over the screen
 
 SAVE = Path(__file__).parent / '.possession_save.json'
-VOID, AMBER, BONE, DIM, BLOOD = '#9b7bff', '#e0a246', '#e9dfc9', '#8a7f6c', '#d0614d'
 
 HOW = f"""[b]How it works[/]
 
@@ -37,144 +36,11 @@ The brain is made of named [b]neuron types[/]. Two matter most:
 [b]wake[/] turns a type ON. [b]bind[/] turns a type OFF. [b]whisper[/] (F5) runs the brain for 300 ms.
 Then watch its brain light up, and read which neurons answered.
 
-Search on the right. Highlight a row, then press [b]w[/] wake, [b]b[/] bind, [b]t[/] trace.
-Click any row to trace it: see what that neuron type talks to. Tracing is free."""
+Search on the right, click a neuron type, then press the [b]Wake[/] / [b]Bind[/] / [b]Trace[/] buttons
+(or keys w / b / t). Tracing is free: it shows what that neuron type talks to.
 
-
-# ---------------------------------------------------------------- brain map
-# braille dot bits, indexed [dx][dy] inside a 2x4 cell
-BITS = np.array([[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]], dtype=np.uint8)
-STYLE = {1: '#2f2924', 2: '#4a4139', 3: '#6e6355', 4: '#5b4a9e', 5: f'bold {BONE}', 6: f'bold {AMBER}',
-         7: f'bold {VOID}', 8: VOID, 9: f'{BONE}'}
-# 1-3 brain tissue by density · 4 bound · 5 firing · 6 woken · 7 goal neuron · 8 ripple · 9 traced
-
-
-class BrainMap(Widget):
-    DEFAULT_CSS = 'BrainMap { height: 1fr; }'
-
-    def __init__(self, **kw):
-        super().__init__(**kw)
-        self.px = None
-        self.cache = None
-        self.act = None                   # (idx, hz, cat) of firing neurons
-        self.glow = None
-        self.target = self.woken = self.bound = self.traced = np.array([], int)
-        self.labels = []                  # (text, style, idx)
-        self.busy = False
-        self.phase = 0.0
-        self.rng = np.random.default_rng()
-
-    def setup(self, x, y, aspect):
-        self.px, self.py, self.aspect = x, y, aspect
-        self.cache = None
-        self.refresh()
-
-    def on_mount(self):
-        self.set_interval(1 / 12, self.tick)
-
-    def on_resize(self):
-        self.cache = None
-
-    def show(self, idx, hz, cat):
-        self.act = (idx, hz, cat)
-        self.glow = np.zeros(len(idx))
-
-    def tick(self):
-        if self.act is not None and len(self.act[0]):
-            fire = self.rng.random(len(self.act[0])) < self.act[1] / 12
-            self.glow = np.where(fire, 1.0, self.glow * 0.55)
-        if self.busy:
-            self.phase = (self.phase + 0.07) % 1
-        if self.px is not None:
-            self.refresh()
-
-    def layout_cells(self):
-        w, h = self.size.width, self.size.height
-        if self.cache and self.cache[0] == (w, h):
-            return self.cache
-        dw, dh = 2 * w, 4 * h
-        s = min((dw - 2) / 1000, (dh - 2) / (1000 / self.aspect))
-        ox, oy = (dw - 1000 * s) / 2, (dh - 1000 / self.aspect * s) / 2
-        dx = np.clip((self.px * s + ox).astype(int), 0, dw - 1)
-        dy = np.clip((self.py * s + oy).astype(int), 0, dh - 1)
-        cell = (dy // 4) * w + dx // 2
-        bit = BITS[dx % 2, dy % 4]
-        dots = np.bincount(dy * dw + dx, minlength=dw * dh)
-        on = np.flatnonzero(dots >= 2)                       # a dot shows tissue once 2+ neurons sit in it
-        base_bits = np.zeros(w * h, np.uint8)
-        np.bitwise_or.at(base_bits, (on // dw // 4) * w + (on % dw) // 2, BITS[(on % dw) % 2, (on // dw) % 4])
-        dens = np.bincount(cell, minlength=w * h)
-        shade = np.zeros(w * h, np.uint8)
-        nz = dens[dens > 0]
-        if len(nz):
-            q1, q2 = np.quantile(nz, [0.4, 0.8])
-            shade[dens > 0] = 1
-            shade[dens > q1] = 2
-            shade[dens > q2] = 3
-        shade[base_bits == 0] = 0
-        self.cache = ((w, h), cell, bit, base_bits, shade, s, ox, oy)
-        return self.cache
-
-    def render(self):
-        if self.px is None or self.size.width < 4 or self.size.height < 2:
-            return Text('')
-        (w, h), cell, bit, base_bits, shade, s, ox, oy = self.layout_cells()
-        bits, code = base_bits.copy(), shade.copy()
-
-        def paint(idx, c):
-            if len(idx):
-                np.bitwise_or.at(bits, cell[idx], bit[idx])
-                np.maximum.at(code, cell[idx], c)
-
-        paint(self.traced, 9)
-        paint(self.bound, 4)
-        if self.act is not None and len(self.act[0]):
-            vis = self.glow > 0.2
-            idx, cat = self.act[0][vis], self.act[2][vis]
-            np.bitwise_or.at(bits, cell[idx], bit[idx])
-            np.maximum.at(code, cell[idx], cat)
-        paint(self.target, 7)
-        if self.busy:                                        # ripple spreading from what you woke
-            src = self.woken if len(self.woken) else self.target
-            cx = (self.px[src].mean() * s + ox) if len(src) else w
-            cy = (self.py[src].mean() * s + oy) if len(src) else 2 * h
-            for ring in range(3):
-                r = ((self.phase + ring / 3) % 1) * max(w, h) * 1.6
-                for a in np.linspace(0, 2 * math.pi, 90, endpoint=False):
-                    x, y = int(cx + r * math.cos(a)), int(cy + r * math.sin(a))
-                    if 0 <= x < 2 * w and 0 <= y < 4 * h:
-                        c = (y // 4) * w + x // 2
-                        bits[c] |= BITS[x % 2, y % 4]
-                        code[c] = max(code[c], 8)
-
-        chars = np.array([chr(0x2800 + int(b)) for b in range(256)])[bits].reshape(h, w)
-        over = {}
-        for text, style, idx in self.labels:                 # labels next to each group's centre
-            if not len(idx):
-                continue
-            r, c = int(np.mean(cell[idx] // w)), int(np.mean(cell[idx] % w)) + 2
-            r = min(max(r, 0), h - 1)
-            for k, ch in enumerate(text):
-                if 0 <= c + k < w:
-                    over[(r, c + k)] = (ch, style)
-        out = Text(no_wrap=True, overflow='crop')
-        code2 = code.reshape(h, w)
-        for r in range(h):
-            run, run_style = [], None
-            for c in range(w):
-                if (r, c) in over:
-                    ch, st = over[(r, c)]
-                else:
-                    ch, st = chars[r, c], STYLE.get(int(code2[r, c]))
-                if st != run_style and run:
-                    out.append(''.join(run), run_style)
-                    run = []
-                run_style = st
-                run.append(ch)
-            out.append(''.join(run), run_style)
-            if r < h - 1:
-                out.append('\n')
-        return out
+Want a sandbox instead? [b]FLY LAB[/] (top bar) lets you move the fly around sugar, poison,
+glass and shadows, and watch its brain react live."""
 
 
 # ---------------------------------------------------------------- tables with keys
@@ -298,8 +164,37 @@ class PossessionApp(App):
     DataTable > .datatable--header {{ background: #14110e; color: {DIM}; text-style: none; }}
     DataTable > .datatable--cursor {{ background: #2a2150; color: {BONE}; }}
     DataTable:focus > .datatable--cursor {{ background: #3a2f78; }}
-    #cmd {{ border: tall #2d2620; background: #0c0a08; }}
-    #cmd:focus {{ border: tall {VOID}; }}
+    #acts {{ height: 3; }}
+    #acts Button {{ width: 1fr; min-width: 6; height: 3; background: #1b1713; border: tall #2d2620; color: {BONE}; }}
+    #actw {{ color: {AMBER}; }}
+    #actb {{ color: {VOID}; }}
+    #labbtn {{ height: 1; min-width: 14; margin: 1 0 0 2; border: none; background: #3b2c12; color: {AMBER}; text-style: bold; }}
+    #labbtn:hover {{ background: #5a4220; }}
+
+    /* Fly Lab */
+    #labtop {{ height: 3; background: #14110e; border-bottom: solid #2d2620; padding: 0 1; }}
+    #labtop Button {{ height: 1; margin-top: 1; border: none; min-width: 12; background: #1b1713; color: {BONE}; }}
+    #labbrand {{ width: 1fr; height: 3; content-align: left middle; padding: 0 2; }}
+    #clock {{ width: auto; height: 3; content-align: right middle; padding: 0 2; }}
+    #labmain {{ height: 1fr; }}
+    #lableft {{ width: 34; background: #14110e; border-right: solid #2d2620; padding: 0 1; }}
+    .scen {{ width: 100%; height: 1; border: none; margin-bottom: 1; background: #1b1713; color: {BONE}; content-align: left middle; padding: 0 1; }}
+    .scen:hover {{ background: #2a2150; }}
+    #lableft .row {{ height: 2; }}
+    .tool {{ width: 1fr; min-width: 4; height: 1; border: none; margin-right: 1; background: #1b1713; color: {BONE}; }}
+    .tool.picked {{ background: {AMBER}; color: #0c0a08; text-style: bold; }}
+    .gap {{ width: 1fr; height: 1; }}
+    .mv {{ width: 1fr; min-width: 4; height: 1; border: none; margin-right: 1; background: #2a2150; color: {BONE}; text-style: bold; }}
+    #shadowb, #mouthb, #clearb2 {{ width: 100%; height: 1; border: none; margin-bottom: 1; }}
+    #shadowb {{ background: #261f45; color: {VOID}; }}
+    #mouthb {{ background: #3b2c12; color: {AMBER}; }}
+    #clearb2 {{ background: #1b1713; color: {DIM}; }}
+    #labcenter {{ width: 1fr; }}
+    #arena {{ border: round #2d2620; }}
+    #labstory {{ height: 6; padding: 0 2; border-top: solid #2d2620; }}
+    #labright {{ width: 60; background: #14110e; border-left: solid #2d2620; padding: 0 1; }}
+    #signals {{ height: 13; }}
+    #labmap {{ border: round #2d2620; }}
 
     #verdict {{ width: 64; height: auto; padding: 1 3; border: round {VOID}; background: #14110e; }}
     #vtitle {{ content-align: center middle; width: 100%; text-style: bold; color: {VOID}; }}
@@ -320,6 +215,7 @@ class PossessionApp(App):
         self.left = 0
         self.hint_i = 0
         self.busy = False
+        self.sel = None
         try:
             data = json.loads(SAVE.read_text())
             self.stars = {int(k): v for k, v in data.get('stars', {}).items()}
@@ -330,6 +226,7 @@ class PossessionApp(App):
     def compose(self) -> ComposeResult:
         with Horizontal(id='top'):
             yield Static(f'[b]POSSESSION[/]  [{DIM}]a real fly brain · FlyWire v783[/]', id='brand')
+            yield Button('FLY LAB ▸', id='labbtn')
             yield Horizontal(*[Button(str(i + 1), id=f'lv{i}', classes='node') for i in range(len(G.LEVELS))], id='track')
             yield Static('', id='stars')
         with Horizontal(id='main'):
@@ -353,10 +250,13 @@ class PossessionApp(App):
             with Vertical(id='right'):
                 yield Input(placeholder='search neuron types: sugar, bitter, descending, MN9…', id='search')
                 yield TypeTable(id='results', cursor_type='row')
+                with Horizontal(id='acts'):
+                    yield Button('Wake', id='actw')
+                    yield Button('Bind', id='actb')
+                    yield Button('Trace', id='actt')
                 yield Static('READOUT', id='rotitle')
                 yield Static(f'[{DIM}]Whisper, or click a row to trace it.[/]', id='rovalue')
                 yield TypeTable(id='readout', cursor_type='row')
-        yield Input(placeholder='or type a command:  wake LB3c  ·  bind CB0553  ·  trace MN9  ·  whisper', id='cmd')
         yield Footer()
 
     def on_mount(self):
@@ -372,6 +272,7 @@ class PossessionApp(App):
 
     def loaded(self, brain, x, y, aspect):
         self.brain = brain
+        self.map_xy = (x, y, aspect)
         self.query_one(BrainMap).setup(x, y, aspect)
         self.screen.ready()
 
@@ -406,7 +307,7 @@ class PossessionApp(App):
         if lv['will']:
             goal += f'\n\n[b {AMBER}]ALREADY ON[/]  it tastes {", ".join(lv["will"])} by itself'
         self.query_one('#goal', Static).update(goal)
-        self.query_one('#hint', Static).update(f'[{DIM}]Try:  search sugar, highlight LB3c, press w, then F5.[/]' if n == 0 else '')
+        self.query_one('#hint', Static).update(f'[{DIM}]Try:  click LB3c on the right, press Wake, then WHISPER.[/]' if n == 0 else '')
         self.query_one('#rovalue', Static).update(f'[{DIM}]Whisper, or click a row to trace it.[/]')
         self.query_one('#rotitle', Static).update('READOUT')
         self.query_one('#readout', DataTable).clear(columns=True)
@@ -614,6 +515,15 @@ class PossessionApp(App):
             self.start_level(int(b.id[2:]))
         elif b.has_class('chip'):
             self.do('drop', b.name)
+        elif b.id in ('actw', 'actb', 'actt'):
+            if not self.sel:
+                return self.notify('Highlight a neuron type in a table first.', severity='warning')
+            self.do({'actw': 'wake', 'actb': 'bind', 'actt': 'trace'}[b.id], self.sel)
+        elif b.id == 'labbtn':
+            if self.busy:
+                return self.notify('Wait for the whisper to finish.', severity='warning')
+            from lab import LabScreen
+            self.push_screen(LabScreen(self.brain))
 
     @on(Input.Changed, '#search')
     def searched(self, e: Input.Changed):
@@ -628,27 +538,10 @@ class PossessionApp(App):
     def row_clicked(self, e: DataTable.RowSelected):
         self.trace(e.row_key.value.split('|')[0])
 
-    @on(Input.Submitted, '#cmd')
-    def command(self, e: Input.Submitted):
-        e.input.value = ''
-        cmd, _, arg = e.value.strip().partition(' ')
-        cmd = cmd.lower()
-        if cmd in ('wake', 'bind', 'trace', 'drop'):
-            self.do(cmd, arg)
-        elif cmd in ('senses', 'search', 'find'):
-            self.search(arg)
-        elif cmd in ('whisper', 'run', 'w'):
-            self.action_whisper()
-        elif cmd == 'hint':
-            self.action_hint()
-        elif cmd == 'clear':
-            self.action_clear()
-        elif cmd == 'skip':
-            self.action_skip()
-        elif cmd in ('quit', 'exit'):
-            self.exit()
-        elif cmd == 'level' and arg.isdigit() and 0 < int(arg) <= len(G.LEVELS):
-            self.start_level(int(arg) - 1)
-        elif cmd:
-            self.notify('Commands: wake, bind, trace, drop, search, whisper, hint, clear, skip, level N, quit',
-                        severity='warning')
+    @on(DataTable.RowHighlighted)
+    def row_highlighted(self, e: DataTable.RowHighlighted):
+        if e.row_key is not None and e.row_key.value:
+            self.sel = e.row_key.value.split('|')[0]
+            self.query_one('#actw', Button).label = f'Wake {self.sel}'
+            self.query_one('#actb', Button).label = f'Bind {self.sel}'
+            self.query_one('#actt', Button).label = f'Trace {self.sel}'

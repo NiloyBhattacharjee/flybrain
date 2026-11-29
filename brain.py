@@ -80,6 +80,50 @@ class Brain:
             self.net.remove(*extra)
         return np.bincount(spikes, minlength=self.n) / (ms_run / 1000)
 
+    # ---- live mode (Fly Lab): one continuous brain, senses change between chunks ----
+    def live_start(self, types):
+        """Wire a Poisson input onto every neuron of `types`; rates are set per chunk by live_step."""
+        self._rest()
+        self.live_slices, parts, off = {}, [], 0
+        for t in types:
+            ix = self.groups[t]
+            self.live_slices[t] = slice(off, off + len(ix))
+            parts.append(ix)
+            off += len(ix)
+        targets = np.concatenate(parts)
+        self.live_stim = PoissonGroup(len(targets), rates=0 * Hz)
+        self.live_link = Synapses(self.live_stim, self.neu, on_pre='v += w_stim',
+                                  namespace={'w_stim': P['w_syn'] * P['f_poi']})
+        self.live_link.connect(i=np.arange(len(targets)), j=targets)
+        self.neu.rfc[targets] = 0 * ms
+        self.net.add(self.live_stim, self.live_link)
+
+    def live_step(self, rates, ms_run=50):
+        """rates: {type: Hz}. Runs the brain on from where it was; returns every neuron's rate in this chunk."""
+        r = np.zeros(len(self.live_stim))
+        for t, hz in rates.items():
+            r[self.live_slices[t]] = hz
+        self.live_stim.rates = r * Hz
+        start = self.mon.num_spikes
+        self.net.run(ms_run * ms)
+        spikes = np.asarray(self.mon.i[start:self.mon.num_spikes])
+        return np.bincount(spikes, minlength=self.n) / (ms_run / 1000)
+
+    def live_stop(self):
+        self.net.remove(self.live_stim, self.live_link)
+        self._rest()
+
+    def _rest(self):
+        """Every neuron to rest, nothing in flight, full wiring restored."""
+        self.neu.v = P['v_0']
+        self.neu.g = 0 * mV
+        self.neu.rfc = P['t_rfc']
+        self.syn.w[:] = 0 * volt
+        self.net.run(2 * P['t_dly'])
+        self.neu.v = P['v_0']
+        self.neu.g = 0 * mV
+        self.syn.w[:] = self.w0 * volt
+
     def type_rate(self, rates, t):
         """Mean rate of the most active neuron of a type (Hz). Max, so one side firing counts."""
         return float(rates[self.groups[t]].max())

@@ -97,6 +97,25 @@ The brain runs in its own process (brainproc.py) so the window and the fly's wal
 on it; the fly walks between brain updates (Speed button: slow / normal / fast) and pauses whenever
 it touches something new or bumps into something, so its brain gets to react.
 
+**Smell** (fastbrain `fix_smell=True`, used by the Lab): with the published signs any odor input
+floods the antennal lobe (~8,400 neurons, 65% of Kenyon cells). The cause is 54 antennal-lobe local
+neurons whose low-confidence transmitter prediction is serotonin/dopamine/octopamine, which the
+model counts as excitatory; most of these cells are GABAergic. Re-signing them as inhibitory gives
+odor-specific responses (3-6% of Kenyon cells active, like a real fly) and also removes the
+low-salt runaway, while sugar->feeding, the bitter veto and looming->escape are unchanged.
+
+**Learning** (fastbrain `enable_learning`): dopamine-gated depression of Kenyon cell -> mushroom body
+output neuron synapses, compartment by compartment. Output neurons wired mainly to punishment
+dopamine cells (PPL1) count as approach-promoting, those wired mainly to reward cells (PAM) as
+avoidance-promoting (from the connectome). In the Lab, sugar smells fruity and poison smells musty;
+tasting sugar/bitter delivers the reward/punishment teaching signal (in real flies taste drives these
+dopamine cells; in this model that path is too weak, so it is delivered directly). After one encounter
+the fly turns away from the musty smell before touching the poison. Memories fade slowly; "Forget
+everything it learned" wipes them. Try the "Learning test" scene twice.
+
+**Fatigue** (fastbrain `fatigue_mv`): optional spike-frequency adaptation. Tested as a fix for the
+smell runaway; it is not one (it weakens feeding and escape first), so the Lab leaves it off.
+
 **Frustration** (an added layer; the wiring itself has no frustration): it builds while the brain
 commands EAT but the mouth is covered, and with every bump into an obstacle. A frustrated fly is
 restless (turns more), pays less attention to taste (its taste input is turned down by up to 60%,

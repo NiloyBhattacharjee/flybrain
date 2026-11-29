@@ -12,6 +12,7 @@ Smell and heat are left out: in this model they set off a runaway in the antenna
 
 python lab.py   tests the world rules without loading the brain
 """
+import math
 import random
 import threading
 import time
@@ -32,7 +33,13 @@ from brainmap import BrainMap, VOID, AMBER, BONE, DIM, BLOOD, PINK, RED, GREEN, 
 
 BITTER = ['LB1a', 'LB1b', 'LB1c', 'LB1d']
 TOUCH = ['BM_Ant', 'BM_Fr', 'BM_FrOr', 'BM_Hau']
-SENSOR_TYPES = ['LB3c', 'LB3d', 'LB3a', 'LPLC2'] + BITTER + TOUCH
+FRUITY = ['ORN_DM1', 'ORN_DM2', 'ORN_DM3', 'ORN_VA2', 'ORN_DM4']     # fruit-ester receptors
+MUSTY = ['ORN_DL5', 'ORN_DC1', 'ORN_VM7d', 'ORN_VM7v', 'ORN_DL1']    # a different set: no Kenyon-cell overlap
+ODOR_ORNS = {'fruity': FRUITY, 'musty': MUSTY}
+ODOR_OF = {'sugar': 'fruity', 'bitter': 'musty'}                      # sugar smells fruity, poison smells musty
+SMELL_HZ, SMELL_RANGE, SMELL_MIN = 90, 3.0, 0.06                     # receptor rate at the source; fall-off in cells
+LEARNED_TURN = 0.12                                                  # how strong a memory must be to steer it
+SENSOR_TYPES = ['LB3c', 'LB3d', 'LB3a', 'LPLC2'] + BITTER + TOUCH + FRUITY + MUSTY
 CYAN, BLUE = '#00e5ff', '#3d8bff'
 FOOD_COLOUR = {'sugar': AMBER, 'salt': '#ffd60a', 'bitter': RED, 'water': BLUE}
 FOOD = {  # kind -> (taste neuron types, icon, floor colour)
@@ -164,10 +171,35 @@ class World:
                 rates[t] = STIM_HZ
         if self.shadow is not None:
             rates['LPLC2'] = STIM_HZ * self.loom()
+        for odor, c in self.odor_levels().items():
+            for t in ODOR_ORNS[odor]:
+                rates[t] = SMELL_HZ * c
         return rates
 
+    def odor_levels(self):
+        """How strongly it smells each odor right now (0..1), from the nearest source of each."""
+        fx, fy = self.fly
+        lv = {}
+        for (x, y), (kind, _) in self.items.items():
+            odor = ODOR_OF.get(kind)
+            if odor:
+                lv[odor] = max(lv.get(odor, 0.0), math.exp(-math.hypot(x - fx, y - fy) / SMELL_RANGE))
+        return {o: c for o, c in lv.items() if c >= SMELL_MIN}
+
+    def odor_source(self, odor):
+        fx, fy = self.fly
+        spots = [p for p, (kind, _) in self.items.items() if ODOR_OF.get(kind) == odor]
+        return min(spots, key=lambda p: math.hypot(p[0] - fx, p[1] - fy)) if spots else None
+
+    def teaching(self):
+        """Dopamine teaching signal for this moment: (reward, punishment). In real flies taste drives
+        reward (PAM) and punishment (PPL1) dopamine cells; in this model that path is too weak, so the
+        signal is delivered directly."""
+        tastes = self.contact()
+        return (1.0 if ('sugar' in tastes or 'salt' in tastes) else 0.0, 1.0 if 'bitter' in tastes else 0.0)
+
     # ---- decisions out
-    def react(self, eat_hz, run_hz, touch_hz=0.0, pain=0.0):
+    def react(self, eat_hz, run_hz, touch_hz=0.0, pain=0.0, values=None):
         """What it does in this 50 ms, given what its brain just decided. Returns events."""
         events = []
         self.touch = max(0, self.touch - 1)
@@ -234,11 +266,34 @@ class World:
             self.frustration = min(1.0, self.frustration + FRUSTRATE_BUMP)
             self.doing = 'backing off an obstacle'
             return events + ['bump']
+        if values and not self.contact():                 # what its mushroom body learned about smells
+            lv = self.odor_levels()
+            if lv:
+                odor = max(lv, key=lambda o: lv[o] * abs(values.get(o, 0.0)))
+                v = values.get(odor, 0.0)
+                if abs(v) >= LEARNED_TURN:
+                    self.steer(self.odor_source(odor), toward=v > 0)
+                    self.doing = (f'following the {odor} smell (it learned it means food)' if v > 0 else
+                                  f'avoiding the {odor} smell (it learned it means pain)')
+                    return events + ['seek_smell' if v > 0 else 'avoid_smell']
         if self.gave_up:
             self.doing = 'walking away (gave up)'
         elif self.doing not in ('walking',) and not self.contact():
             self.doing = 'walking'
         return events
+
+    def steer(self, target, toward=True):
+        """Point its heading at (or away from) a place, preferring directions it can actually walk."""
+        if target is None:
+            return
+        fx, fy = self.fly
+        tx, ty = target[0] - fx, target[1] - fy
+        sign = 1 if toward else -1
+        def score(k):
+            dx, dy = DIRS[k]
+            free = not self.blocked(fx + dx, fy + dy)
+            return sign * (dx * tx + dy * ty) / (math.hypot(dx, dy) * max(math.hypot(tx, ty), 1e-9)) + (0 if free else -5)
+        self.heading = max(range(8), key=score)
 
     def give_up(self):
         """Too frustrated: turn away from the food it can't have and walk off for a while."""
@@ -338,6 +393,15 @@ class World:
             self.items[(w // 2 + 3, h // 2)] = ['sugar', FOOD_UNITS]
             self.fly = (1, h // 2)
             self.heading = 0
+        elif name == 'learn':
+            for x in range(14, 20):
+                for y in range(h // 2 - 3, h // 2 + 4):
+                    self.items[(x, y)] = ['bitter', 99]
+            for x in (w - 8, w - 7):
+                for y in (h // 2 - 1, h // 2):
+                    self.items[(x, y)] = ['sugar', FOOD_UNITS]
+            self.fly = (5, h // 2)
+            self.heading = 0
         elif name == 'frustrate':
             self.give('sugar')
             self.mouth_blocked = True
@@ -405,6 +469,20 @@ class Arena(Widget):
         put((fx + dx, fy + dy), head, bg, over)
         return parts
 
+    def clouds(self):
+        """Faint smell clouds around food (fruity, green) and poison (musty, olive)."""
+        w = self.world
+        out = {}
+        for odor, colour in (('musty', ('#26260c', '#1d1d0e')), ('fruity', ('#0d2e1c', '#0f2417'))):
+            src = np.array([p for p, (kind, _) in w.items.items() if ODOR_OF.get(kind) == odor], float)
+            if not len(src):
+                continue
+            ys, xs = np.mgrid[0:w.h, 0:w.w]
+            d = np.sqrt((xs[..., None] - src[:, 0]) ** 2 + (ys[..., None] - src[:, 1]) ** 2).min(-1)
+            for y, x in zip(*np.nonzero((d > 0) & (d <= SMELL_RANGE * 1.6))):
+                out.setdefault((int(x), int(y)), colour[0] if d[y, x] <= SMELL_RANGE * 0.8 else colour[1])
+        return out
+
     def render(self):
         w = self.world
         ox, oy = self.origin()
@@ -412,12 +490,15 @@ class Arena(Widget):
         trail = {p: i for i, p in enumerate(w.trail)}
         fx, fy = w.fly
         sprite = self.sprite()
+        clouds = self.clouds()
         out = Text(no_wrap=True, overflow='crop')
         out.append('\n' * oy)
         for y in range(w.h):
             out.append(' ' * ox)
             for x in range(w.w):
                 bg = '#101a3a' if (x + y) % 2 else '#0c1430'
+                if (x, y) in clouds:
+                    bg = clouds[(x, y)]
                 if w.shadow is not None:
                     d = ((x - fx) ** 2 + ((y - fy) * 2) ** 2) ** 0.5
                     r = 2 + 14 * loom
@@ -459,13 +540,13 @@ ACTIONS = [  # (id, label, css class)
     ('water', 'Give it water', 'food'), ('bitter', 'Give it bitter poison', 'danger'),
     ('scare', 'Scare it once', 'danger'), ('keep', 'Keep scaring it', 'danger'),
     ('mouth', 'Cover its mouth', 'ctl'), ('glass', 'Glass in front of food', 'ctl'),
-    ('take', 'Take the food away', 'ctl'),
+    ('take', 'Take the food away', 'ctl'), ('forget', 'Forget everything it learned', 'ctl'),
 ]
 TITLE = '[b #ff3b3b]F[/][b #ff8c1a]L[/][b #ffd60a]Y[/] [b #00e5ff]B[/][b #3d8bff]R[/][b #9b5cff]A[/][b #ff3df2]I[/][b #ff3b3b]N[/] [b #ffd60a]L[/][b #2ee86b]A[/][b #00e5ff]B[/]'
 SCENES = [
     ('roam', 'Free roam'), ('obstacles', 'Obstacle course'), ('pain', 'Pain zone'),
     ('threat', 'Constant threat'), ('maze', 'Glass maze'), ('feast', 'Mixed buffet'),
-    ('frustrate', 'Frustration test'),
+    ('frustrate', 'Frustration test'), ('learn', 'Learning test'),
 ]
 SCENE_NOTE = {
     'roam': 'An empty floor. Watch it walk. Draw rocks or food in its way.',
@@ -475,6 +556,8 @@ SCENE_NOTE = {
     'maze': 'Sugar inside a glass box with one way in. It can bump around for a long time.',
     'feast': 'Sugar, salt, water and poison scattered around.',
     'frustrate': 'Sugar right beside it, but its mouth is covered. Watch frustration build until it gives up.',
+    'learn': 'Poison that smells musty, then fruity-smelling sugar. The first time it walks into the poison. '
+             'Run the scene again: its mushroom body remembers, and it turns away from the musty smell.',
 }
 TOOLS = [('rock', 'rock'), ('glass', 'glass'), ('sugar', 'sugar'), ('bitter', 'poison'), ('erase', 'erase')]
 
@@ -486,7 +569,8 @@ class LabScreen(Screen):
         Binding('w', 'walk', 'Walk on/off'), Binding('f', 'speed', 'Speed'), Binding('space', 'pause', 'Pause'), Binding('ctrl+q', 'app.quit', 'Quit'),
     ]
     SENSES = [('sugar', ['LB3c'], AMBER), ('bitter', BITTER, RED), ('salt', ['LB3d'], YELLOW),
-              ('water', ['LB3a'], BLUE), ('touch', TOUCH, CYAN), ('shadow', ['LPLC2'], VOID)]
+              ('water', ['LB3a'], BLUE), ('touch', TOUCH, CYAN), ('shadow', ['LPLC2'], VOID),
+              ('fruity', FRUITY, GREEN), ('musty', MUSTY, '#c8b84a')]
 
     def __init__(self, brain, map_xy):
         super().__init__()
@@ -496,6 +580,9 @@ class LabScreen(Screen):
         self.hist = {k: deque([0.0] * HIST, maxlen=HIST) for k in
                      [s[0] for s in self.SENSES] + ['pleasure', 'pain', 'frustration', 'eat', 'run']}
         self.joy = self.hurt = 0.0
+        self.values = {}
+        self.teach = (0.0, 0.0)
+        self.forget_now = False
         self.t = 0.0
         self.slow = 1.0
         self.paused = False
@@ -536,7 +623,8 @@ class LabScreen(Screen):
                 yield Static('', id='why')
             with Vertical(id='right'):
                 yield Static('', id='signals')
-                yield Static(f'[{PINK}]■[/] pleasure  [{RED}]■[/] pain  [{AMBER}]■[/] senses  [{YELLOW}]■[/] decisions  [{BONE}]■[/] other', id='legend')
+                yield Static('', id='memory')
+                yield Static(f'[{PINK}]■[/] pleasure [{RED}]■[/] pain [{AMBER}]■[/] senses [{GREEN}]■[/] memory [{YELLOW}]■[/] decisions', id='legend')
                 yield BrainMap(id='map')
         yield Footer()
 
@@ -546,6 +634,7 @@ class LabScreen(Screen):
         self.colour[v['pleasure']] = 10
         self.colour[np.concatenate([v['pain_bitter'], v['pain_threat']])] = 11
         self.colour[np.concatenate([b.groups[t] for t in SENSOR_TYPES])] = 6
+        self.colour[np.concatenate([ix for t, ix in b.groups.items() if t.startswith(('KC', 'MBON'))])] = 13
         self.colour[np.concatenate([b.groups['MN9'], b.groups['DNp01']])] = 12
         self.query_one(BrainMap).setup(*self.map_xy)
         self.query_one('#eat').border_title = 'EAT?'
@@ -582,16 +671,20 @@ class LabScreen(Screen):
                 if self.paused:
                     self.stop.wait(0.1)
                     continue
+                if self.forget_now:
+                    b.forget()
+                    self.forget_now = False
                 t0 = time.perf_counter()
-                rates = b.live_step(self.world.senses(), CHUNK_MS)
+                teach = self.world.teaching()
+                rates, values = b.live_step(self.world.senses(), CHUNK_MS, *teach)
                 spent = time.perf_counter() - t0
-                self.app.call_from_thread(self.after_chunk, rates, spent)
+                self.app.call_from_thread(self.after_chunk, rates, spent, values, teach)
                 if spent < CHUNK_MS / 1000:              # faster than real time: wait, so brain time = real time
                     self.stop.wait(CHUNK_MS / 1000 - spent)
         finally:
             b.live_stop()
 
-    def after_chunk(self, rates, spent=CHUNK_MS / 1000):
+    def after_chunk(self, rates, spent=CHUNK_MS / 1000, values=None, teach=(0.0, 0.0)):
         b, w, v = self.brain, self.world, self.val
         self.t += CHUNK_MS / 1000
         for name, types, _ in self.SENSES:
@@ -602,7 +695,8 @@ class LabScreen(Screen):
         self.hurt += 0.35 * (min(1.0, max(level('pain_bitter'), level('pain_threat'))) - self.hurt)
         for k, x in (('eat', eat), ('run', run), ('pleasure', 100 * self.joy), ('pain', 100 * self.hurt)):
             self.hist[k].append(x)
-        events = w.react(eat, run, self.hist['touch'][-1], self.hurt)
+        self.values, self.teach = values or {}, teach
+        events = w.react(eat, run, self.hist['touch'][-1], self.hurt, self.values)
         self.hist['frustration'].append(100 * w.frustration)
         if 'gave_up' in events:
             self.flash = f'[b {YELLOW}]Too frustrated: it gave up on the food and walked away.[/]'
@@ -615,6 +709,7 @@ class LabScreen(Screen):
         self.paint_boxes(eat, run)
         self.query_one('#why', Static).update(self.explain(eat, run))
         self.draw_signals(int((rates > 0).sum()))
+        self.draw_memory()
         self.slow += 0.2 * (max(1.0, spent / (CHUNK_MS / 1000)) - self.slow)
         pace = '[#2ee86b]real time[/]' if self.slow < 1.15 else f'[{AMBER}]{self.slow:.1f}x slow motion[/]'
         self.query_one('#clock', Static).update(f'[{DIM}]brain time[/] [b]{self.t:5.2f} s[/]  {pace}')
@@ -657,6 +752,15 @@ class LabScreen(Screen):
             lines.append(f'[{RED}]Its pain circuits are lit ({100 * self.hurt:.0f}%).[/]')
         if tastes == ['water']:
             lines.append(f'[{DIM}]Water reaches its taste neurons but nothing downstream responds: this model has no thirst.[/]')
+        if w.doing.startswith('avoiding the'):
+            lines.append(f'[b {GREEN}]It remembers: it learned that smell means pain, so it turns away before touching anything.[/]')
+        elif w.doing.startswith('following the'):
+            lines.append(f'[b {GREEN}]It remembers: it learned that smell means food, so it heads toward it.[/]')
+        reward, punish = self.teach
+        if punish:
+            lines.append(f'[{RED}]Punishment dopamine fires: it is learning that the smell around it means pain.[/]')
+        elif reward and w.odor_levels():
+            lines.append(f'[{GREEN}]Reward dopamine fires: it is learning that the smell around it means food.[/]')
         if self.flash:
             lines.append(self.flash)
             if not w.escaped:
@@ -664,6 +768,20 @@ class LabScreen(Screen):
         if len(lines) == 1:
             lines.append(f'[{DIM}]{self.scene_note}[/]')
         return '  '.join(lines)
+
+    def draw_memory(self):
+        rows = [f'[b {GREEN}]WHAT IT HAS LEARNED[/]  [{DIM}](mushroom body memory)[/]']
+        for odor in ODOR_ORNS:
+            v = self.values.get(odor, 0.0)
+            n = int(round(abs(v) * 10))
+            bar = (' ' * (10 - n) + f'[{RED}]' + '█' * n + '[/]' + '│' + ' ' * 10) if v < 0 else \
+                  (' ' * 10 + '│' + f'[{GREEN}]' + '█' * n + '[/]' + ' ' * (10 - n))
+            word = '= pain' if v <= -LEARNED_TURN else '= food' if v >= LEARNED_TURN else 'unknown'
+            rows.append(f'  {odor:7s}{bar} {100 * v:+4.0f}% [{DIM}]{word}[/]')
+        reward, punish = self.teach
+        rows.append(f'  [{DIM}]teaching now:[/] ' + (f'[b {GREEN}]reward dopamine (PAM)[/]' if reward else
+                                                      f'[b {RED}]punishment dopamine (PPL1)[/]' if punish else f'[{DIM}]none[/]'))
+        self.query_one('#memory', Static).update('\n'.join(rows))
 
     def draw_signals(self, firing):
         rows = [f'[b #00e5ff]WHAT IT SENSES[/]']
@@ -711,6 +829,9 @@ class LabScreen(Screen):
                 self.sync_walk()
             elif key == 'take':
                 w.take_food()
+            elif key == 'forget':
+                self.forget_now = True
+                self.notify('Its mushroom body memories are wiped.', timeout=2)
         elif kind == 's':
             w.scene(key)
             self.scene_note = SCENE_NOTE[key]
@@ -807,6 +928,28 @@ def check():
     for _ in range(300):
         w.react(eat_hz=0, run_hz=0)
     assert w.frustration < peak / 3, 'frustration cools down when nothing frustrates it'
+    w.reset()
+    fx, fy = w.fly
+    w.place(fx + 4, fy, 'bitter')
+    assert 'musty' in w.odor_levels() and w.senses().get('ORN_DL5', 0) > 0, 'poison gives off the musty smell'
+    w.heading = 0
+    ev = w.react(0, 0, values={'musty': -0.5})
+    assert 'avoid_smell' in ev and DIRS[w.heading][0] < 0, 'a smell learned as bad: it turns away'
+    w.reset()
+    w.place(fx + 4, fy, 'sugar')
+    w.heading = 4
+    ev = w.react(0, 0, values={'fruity': 0.6})
+    assert 'seek_smell' in ev and DIRS[w.heading][0] > 0, 'a smell learned as good: it heads toward it'
+    w.reset()
+    ev = w.react(0, 0, values={'fruity': 0.0})
+    assert 'seek_smell' not in ev, 'no memory: no steering'
+    w.give('bitter')
+    assert w.teaching() == (0.0, 1.0), 'tasting bitter = punishment signal'
+    w.reset()
+    w.give('sugar')
+    assert w.teaching() == (1.0, 0.0), 'tasting sugar = reward signal'
+    w.scene('learn')
+    assert not w.blocked(*w.fly)
     print('lab world OK')
 
 

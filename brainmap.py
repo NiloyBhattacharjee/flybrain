@@ -19,7 +19,7 @@ TISSUE = [('#3a1020', '#5a1830', '#802040'), ('#3a2410', '#5a3818', '#804e20'), 
           ('#103a20', '#185a30', '#208040'), ('#103a40', '#185a60', '#208088'), ('#101e48', '#182e70', '#20409a'),
           ('#24104a', '#381870', '#50209a')]
 STYLE = {1: '#1c2550', 2: '#2a3670', 3: '#3c4a90', 4: '#6b5cff', 5: 'bold #ffffff', 6: f'bold {AMBER}',
-         7: f'bold {VOID}', 8: VOID, 9: f'{BONE}', 10: f'bold {PINK}', 11: f'bold {RED}', 12: f'bold {YELLOW}'}
+         7: f'bold {VOID}', 8: VOID, 9: f'{BONE}', 10: f'bold {PINK}', 11: f'bold {RED}', 12: f'bold {YELLOW}', 13: f'bold {GREEN}'}
 # 1-3 brain tissue by density · 4 bound · 5 firing · 6 senses · 7 goal neuron · 8 ripple · 9 traced
 # 10 pleasure circuits · 11 pain circuits · 12 decisions (higher number wins where they overlap)
 

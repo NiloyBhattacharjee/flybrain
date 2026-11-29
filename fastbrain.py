@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 from numba import njit
 
-from brain import Atlas, CON
+from brain import Atlas, CON, ANN
 from model import default_params as P
 
 DT = 0.1                                        # ms, Brian2's default clock
@@ -37,7 +37,7 @@ def _seed(seed):
 
 
 @njit(cache=True)
-def _simulate(steps, step0, u, g, last, rfc, ptr, post, w, targets, p, A, na, active, ring, ring_len, spk, counts):
+def _simulate(steps, step0, u, g, a, ea, ka, ainc, last, rfc, ptr, post, w, targets, p, A, na, active, ring, ring_len, spk, counts):
     """The whole step loop, compiled. Same order as Brian2: update -> threshold -> deliver -> reset."""
     for s in range(steps):
         n = step0 + s
@@ -47,8 +47,9 @@ def _simulate(steps, step0, u, g, last, rfc, ptr, post, w, targets, p, A, na, ac
             i = A[k]
             if n - last[i] >= rfc[i]:
                 gi = g[i]
-                u[i] = u[i] * EM + gi * K
+                u[i] = u[i] * EM + gi * K - a[i] * ka         # a: fatigue brake (0 in the published model)
                 g[i] = gi * EG
+                a[i] = a[i] * ea
                 if u[i] > V_TH:
                     spk[ns] = i
                     ns += 1
@@ -78,14 +79,16 @@ def _simulate(steps, step0, u, g, last, rfc, ptr, post, w, targets, p, A, na, ac
             u[i] = 0.0
             g[i] = 0.0
             last[i] = n
+            a[i] += ainc
             counts[i] += 1
         if n % 10 == 0:                                       # drop neurons back at rest
             m = 0
             for k in range(na):
                 i = A[k]
-                if abs(u[i]) < EPS and abs(g[i]) < EPS:
+                if abs(u[i]) < EPS and abs(g[i]) < EPS and a[i] < EPS:
                     u[i] = 0.0
                     g[i] = 0.0
+                    a[i] = 0.0
                     active[i] = False
                 else:
                     A[m] = i
@@ -95,14 +98,23 @@ def _simulate(steps, step0, u, g, last, rfc, ptr, post, w, targets, p, A, na, ac
 
 
 class FastBrain(Atlas):
-    def __init__(self, seed=None):
+    def __init__(self, seed=None, fatigue_mv=0.0, fatigue_ms=200.0, fix_smell=False):
+        """fatigue_mv: spike-frequency adaptation, the brake each spike adds (mV), fading with
+        time constant fatigue_ms. 0 = the published model exactly.
+        fix_smell: re-sign antennal-lobe local neurons whose predicted transmitter is a monoamine
+        (serotonin, dopamine, octopamine; low-confidence predictions) as GABA, which is what most of
+        these cells are. In the published signs they flood the antennal lobe on any odor input."""
         super().__init__()
+        self.set_fatigue(fatigue_mv, fatigue_ms)
+        self.fix_smell = fix_smell
         con = pd.read_parquet(CON, columns=['Presynaptic_Index', 'Postsynaptic_Index', 'Excitatory x Connectivity'])
         pre = con['Presynaptic_Index'].to_numpy()
         order = np.argsort(pre, kind='stable')
         self.post = con['Postsynaptic_Index'].to_numpy()[order].astype(np.int32)
         self.w0 = (con['Excitatory x Connectivity'].to_numpy()[order] * W_SYN).astype(np.float64)
         self.ptr = np.searchsorted(pre[order], np.arange(self.n + 1)).astype(np.int64)
+        if fix_smell:
+            self._fix_smell_signs()
         self.w = self.w0
         if seed is not None:
             _seed(seed)
@@ -111,7 +123,21 @@ class FastBrain(Atlas):
         self.rest()
 
     # ---- state
+    def _fix_smell_signs(self):
+        ann = (pd.read_csv(ANN, sep='\t', usecols=['root_id', 'cell_class', 'top_nt'], dtype={'root_id': 'int64'})
+               .drop_duplicates('root_id').set_index('root_id').reindex(self.ids))
+        bad = ((ann.cell_class == 'ALLN') & ann.top_nt.isin(['dopamine', 'serotonin', 'octopamine'])).to_numpy()
+        self.resigned = np.flatnonzero(bad)
+        for i in self.resigned:
+            self.w0[self.ptr[i]:self.ptr[i + 1]] = -np.abs(self.w0[self.ptr[i]:self.ptr[i + 1]])
+
+    def set_fatigue(self, mv, ms=200.0):
+        self.ainc = float(mv)
+        self.ea = math.exp(-DT / ms)
+        self.ka = ms / (ms - TAU_M) * (self.ea - EM)   # exact: brake a decays with tau ms, acts like -g
+
     def rest(self):
+        self.a = np.zeros(self.n)                # fatigue brake, mV
         self.u = np.zeros(self.n)                # v - v_rest, mV
         self.g = np.zeros(self.n)                # synaptic input, mV
         self.last = np.full(self.n, -10 ** 9, np.int64)
@@ -127,7 +153,7 @@ class FastBrain(Atlas):
         """Advance `steps` of 0.1 ms. rates: per-target Hz (aligned with self.targets). Returns spike counts."""
         counts = np.zeros(self.n, np.int64)
         p = np.zeros(len(self.targets)) if rates is None else np.asarray(rates, float) * DT / 1000
-        self.na = _simulate(steps, self.step_n, self.u, self.g, self.last, self.rfc, self.ptr, self.post, self.w,
+        self.na = _simulate(steps, self.step_n, self.u, self.g, self.a, self.ea, self.ka, self.ainc, self.last, self.rfc, self.ptr, self.post, self.w,
                             self.targets, p, self.A, self.na, self.active, self.ring, self.ring_len, self.spk, counts)
         self.step_n += steps
         return counts
@@ -142,14 +168,83 @@ class FastBrain(Atlas):
         self.rest()
         types = list(dict.fromkeys(list(wake) + list(will)))
         self._drive(types)
+        learned = self.w
         self.w = self.w0
         if bind:
             self.w = self.w0.copy()
             for i in np.concatenate([self.groups[t] for t in bind]):
                 self.w[self.ptr[i]:self.ptr[i + 1]] = 0
         counts = self.run(round(ms_run / DT), np.full(len(self.targets), float(rate)))
-        self.w = self.w0
+        self.w = learned
         return counts / (ms_run / 1000)
+
+    # ---- learning in the mushroom body
+    def enable_learning(self, odors, rate=0.08, recovery=2e-4, floor=0.1):
+        """Dopamine-gated plasticity at Kenyon cell -> mushroom body output neuron (KC->MBON) synapses.
+
+        Each MBON is labelled by the dopamine neurons wired onto it in the connectome: mostly
+        punishment cells (PPL1) -> it promotes approach; mostly reward cells (PAM) -> it promotes
+        avoidance. A teaching signal depresses the KC->MBON synapses of KCs active at that moment, in
+        compartments of the matching dopamine type (the textbook rule). odors: {name: ORN types};
+        their KC patterns are measured once so each odor's learned value can be read out."""
+        pre_of = np.repeat(np.arange(self.n), np.diff(self.ptr))
+        is_kc, is_mbon = np.zeros(self.n, bool), np.zeros(self.n, bool)
+        pam, ppl = np.zeros(self.n, bool), np.zeros(self.n, bool)
+        for t, ix in self.groups.items():
+            is_kc[ix] |= t.startswith('KC')
+            is_mbon[ix] |= t.startswith('MBON')
+            pam[ix] |= t.startswith('PAM')
+            ppl[ix] |= t.startswith('PPL1')
+        dan_in = lambda src: np.bincount(self.post[src[pre_of] & is_mbon[self.post]],
+                                          weights=np.abs(self.w0[src[pre_of] & is_mbon[self.post]]), minlength=self.n)
+        rew, pun = dan_in(pam), dan_in(ppl)
+        tot = rew + pun
+        self.rew_gain = np.where(tot > 0, rew / np.maximum(tot, 1e-9), 0.0)
+        self.pun_gain = np.where(tot > 0, pun / np.maximum(tot, 1e-9), 0.0)
+        self.mbon_sign = np.where(self.pun_gain > self.rew_gain, -1.0, 1.0)   # -1 approach MBON, +1 avoid MBON
+        self.mbon_sign[tot == 0] = 0.0
+        self.ls = np.flatnonzero(is_kc[pre_of] & is_mbon[self.post] & (tot[self.post] > 0))
+        self.ls_pre, self.ls_post = pre_of[self.ls], self.post[self.ls].astype(np.int64)
+        self.w = self.w0.copy()
+        self.learn_rate, self.recovery, self.floor = rate, recovery, floor
+        self.is_kc, self.is_mbon = is_kc, is_mbon
+        self.odor_kc = {}
+        for name, types in odors.items():
+            types = [t for t in types if t in self.groups]
+            on = np.mean([(self.probe(wake=types, rate=80) > 0) for _ in range(3)], axis=0) >= 0.5
+            self.odor_kc[name] = on & is_kc
+        self.rest()
+        return {'approach_mbons': int((self.mbon_sign < 0).sum()), 'avoid_mbons': int((self.mbon_sign > 0).sum()),
+                'kc_mbon_synapses': len(self.ls), 'odor_kcs': {k: int(v.sum()) for k, v in self.odor_kc.items()}}
+
+    def learn(self, kc_spiked, reward, punish):
+        """Teaching signal for one chunk: depress KC->MBON synapses from KCs that just spiked."""
+        ls = self.ls
+        w0 = self.w0[ls]
+        self.w[ls] += (w0 - self.w[ls]) * self.recovery                          # memories slowly fade
+        if reward or punish:
+            on = kc_spiked[self.ls_pre]
+            if on.any():
+                post = self.ls_post[on]
+                cut = self.learn_rate * (reward * self.rew_gain[post] + punish * self.pun_gain[post])
+                idx = ls[on]
+                self.w[idx] = np.maximum(self.w[idx] * (1 - cut), w0[on] * self.floor)
+
+    def odor_values(self):
+        """What each odor has come to mean: -1 (learned bad) .. +1 (learned good), 0 = no memory."""
+        ls, out = self.ls, {}
+        change = (self.w0[ls] - self.w[ls]) / np.maximum(self.w0[ls], 1e-9)     # depression 0..1
+        for name, kcs in self.odor_kc.items():
+            on = kcs[self.ls_pre]
+            if not on.any():
+                out[name] = 0.0
+                continue
+            sign = self.mbon_sign[self.ls_post[on]]
+            out[name] = float(np.clip(2.5 * (change[on] * sign).sum() / max(1, on.sum()), -1, 1))
+        return out
+
+    def forget(self):
+        self.w = self.w0.copy()
 
     def live_start(self, types):
         self.rest()
@@ -160,11 +255,14 @@ class FastBrain(Atlas):
             self.slices[t] = slice(off, off + len(self.groups[t]))
             off += len(self.groups[t])
 
-    def live_step(self, rates, ms_run=50):
+    def live_step(self, rates, ms_run=50, reward=0.0, punish=0.0):
         r = np.zeros(len(self.targets))
         for t, hz in rates.items():
             r[self.slices[t]] = hz
-        return self.run(round(ms_run / DT), r) / (ms_run / 1000)
+        counts = self.run(round(ms_run / DT), r)
+        if hasattr(self, 'ls'):
+            self.learn(counts > 0, reward, punish)
+        return counts / (ms_run / 1000)
 
     def live_stop(self):
         self.rest()

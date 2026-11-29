@@ -14,7 +14,7 @@ from textual.widgets import Button, LoadingIndicator, Static
 
 from brainproc import RemoteBrain            # the brain runs in its own process, so the screen never waits on it
 from brainmap import VOID, AMBER, BONE, DIM, BLOOD
-from lab import LabScreen
+from lab import LabScreen, ODOR_ORNS
 
 
 INTRO = f"""This is a real fruit fly's brain: [b]138,639 neurons[/], each one wired exactly as in a real fly.
@@ -122,7 +122,10 @@ class FlyApp(App):
     #frus.on {{ border: heavy #ffd60a; background: #3a3000; }}
     #why {{ height: 5; padding: 0 2; }}
     #right {{ width: 56; background: #0f2238; border-left: heavy #ffd60a; padding: 1 1 0 1; }}
-    #signals {{ height: 17; }}
+    #signals {{ height: 19; }}
+    #memory {{ height: 5; }}
+    #s_learn {{ background: #2ee86b; color: #001a08; }}
+    #a_forget {{ background: #8a93c8; color: #0b1026; }}
     #legend {{ height: 1; }}
     #map {{ border: heavy #9b5cff; background: #070b1c; }}
     Footer {{ background: #1a1250; }}
@@ -142,7 +145,7 @@ class FlyApp(App):
 
     @work(thread=True)
     def load(self):
-        brain = RemoteBrain()
+        brain = RemoteBrain(odors=ODOR_ORNS)
         xy = brain.positions()
         brain.wait_ready()
         self.call_from_thread(self.loaded, brain, xy)

@@ -1,13 +1,17 @@
 extends Node3D
 # Fly Brain Lab 3D: the game client. The fly's world rules and its real brain run in Python
 # (server.py); this draws the arena, the fly and the brain in 3D, and sends the player's actions.
+# Look: a quiet monochrome void. The only colour is the brain.
 
 const HOST := "127.0.0.1"
-const PORT := 47800
+var PORT := 47800          # override with the user arg  port=NNNNN
 const DIRS := [Vector2(1, 0), Vector2(1, 1), Vector2(0, 1), Vector2(-1, 1), Vector2(-1, 0), Vector2(-1, -1), Vector2(0, -1), Vector2(1, -1)]
 const AREA := ["#ff5a5a", "#ffa040", "#ffe040", "#50ff8a", "#40f0ff", "#5aa0ff", "#c090ff"]
 const CAT := {6: "#ff8c1a", 10: "#ff3df2", 11: "#ff2e63", 12: "#ffd60a", 13: "#2ee86b"}
-const FOOD_COLOR := {"sugar": "#ff9a2e", "salt": "#f4f4ff", "bitter": "#d02cff", "water": "#3d8bff"}
+const INK := "#e9e9ec"       # text
+const DIM := "#86868e"       # secondary text
+const LINE := "#ffffff22"    # hairlines
+const VOID := "#08080a"      # background
 
 var tcp := StreamPeerTCP.new()
 var acc := ""
@@ -18,9 +22,9 @@ var H := 24
 var st := {}
 
 var cam: Camera3D
-var cam_yaw := 0.0
-var cam_pitch := 0.95
-var cam_dist := 26.0
+var cam_yaw := 0.5
+var cam_pitch := 0.62
+var cam_dist := 24.0
 var orbiting := false
 var follow := true       # F toggles between following the fly and the whole arena
 var arena: Node3D
@@ -31,7 +35,7 @@ var wings := []
 var hop := 0.0
 var walk_phase := 0.0
 var last_fly := Vector2(-1, -1)
-var nodes := {}          # "kind:x:y" -> Node3D for items, glass, rocks and smell clouds
+var nodes := {}          # "kind:x:y" -> Node3D for items, glass and rocks
 var shadow_disc: MeshInstance3D
 var bird: Node3D
 
@@ -43,6 +47,7 @@ var brain_glow := {}     # neuron index -> glow 0..1
 
 var ui := {}
 var tool := ""
+var tool_buttons := {}
 var test_mode := false
 var test_t := 0.0
 var test_shots := []
@@ -54,6 +59,8 @@ func _ready() -> void:
     for a in args:
         if a.begins_with("shot="):
             test_shots.append(a.substr(5))
+        if a.begins_with("port="):
+            PORT = int(a.substr(5))
     build_world()
     build_fly()
     build_threat()
@@ -104,7 +111,7 @@ func poll(delta: float) -> void:
             retry = 1.0
             tcp = StreamPeerTCP.new()
             tcp.connect_to_host(HOST, PORT)
-            ui.status.text = "Waking the brain... (start it with:  python play3d.py)"
+            ui.status.text = "waking the brain"
 
 
 func send(d: Dictionary) -> void:
@@ -112,21 +119,23 @@ func send(d: Dictionary) -> void:
         tcp.put_data((JSON.stringify(d) + "\n").to_utf8_buffer())
 
 
-# ------------------------------------------------------------------ world
-func mat(color: String, emission := 0.0, alpha := 1.0, unshaded := false) -> StandardMaterial3D:
+# ------------------------------------------------------------------ materials and meshes
+func mat(color: String, rough := 0.5, metal := 0.0, alpha := 1.0, emission := 0.0, unshaded := false) -> StandardMaterial3D:
     var m := StandardMaterial3D.new()
     var c := Color(color)
     c.a = alpha
     m.albedo_color = c
+    m.roughness = rough
+    m.metallic = metal
     if alpha < 1.0:
         m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+        m.cull_mode = BaseMaterial3D.CULL_DISABLED
     if emission > 0.0:
         m.emission_enabled = true
         m.emission = Color(color)
         m.emission_energy_multiplier = emission
     if unshaded:
         m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-    m.roughness = 0.6
     return m
 
 
@@ -137,10 +146,12 @@ func mesh_node(mesh: Mesh, m: Material) -> MeshInstance3D:
     return n
 
 
-func sphere(r: float) -> SphereMesh:
+func sphere(r: float, segs := 32) -> SphereMesh:
     var s := SphereMesh.new()
     s.radius = r
     s.height = r * 2.0
+    s.radial_segments = segs
+    s.rings = segs / 2
     return s
 
 
@@ -150,11 +161,12 @@ func box(size: Vector3) -> BoxMesh:
     return b
 
 
-func cyl(r: float, h: float) -> CylinderMesh:
+func cyl(r_top: float, r_bot: float, h: float) -> CylinderMesh:
     var c := CylinderMesh.new()
-    c.top_radius = r
-    c.bottom_radius = r
+    c.top_radius = r_top
+    c.bottom_radius = r_bot
     c.height = h
+    c.radial_segments = 12
     return c
 
 
@@ -162,26 +174,57 @@ func cell_pos(x: float, y: float) -> Vector3:
     return Vector3(x - W / 2.0 + 0.5, 0.0, y - H / 2.0 + 0.5)
 
 
+# ------------------------------------------------------------------ the void, the grid, the arena
 func build_world() -> void:
     var env := Environment.new()
     env.background_mode = Environment.BG_COLOR
-    env.background_color = Color("#070b1c")
+    env.background_color = Color(VOID)
     env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-    env.ambient_light_color = Color("#8a96d8")
-    env.ambient_light_energy = 0.7
-    env.glow_enabled = true
+    env.ambient_light_color = Color("#9a9aa6")
+    env.ambient_light_energy = 0.45
+    env.fog_enabled = true
+    env.fog_light_color = Color(VOID)
+    env.fog_density = 0.018
     var we := WorldEnvironment.new()
     we.environment = env
     add_child(we)
-    var sun := DirectionalLight3D.new()
-    sun.rotation_degrees = Vector3(-55, 35, 0)
-    sun.light_energy = 1.1
-    sun.shadow_enabled = true
-    add_child(sun)
+    var key := DirectionalLight3D.new()
+    key.rotation_degrees = Vector3(-58, 30, 0)
+    key.light_energy = 1.25
+    key.shadow_enabled = true
+    add_child(key)
+    var rim := DirectionalLight3D.new()
+    rim.rotation_degrees = Vector3(-20, 200, 0)
+    rim.light_energy = 0.35
+    add_child(rim)
     cam = Camera3D.new()
-    cam.fov = 50
+    cam.fov = 42
     add_child(cam)
     cam.current = true
+    var grid := ShaderMaterial.new()
+    var sh := Shader.new()
+    sh.code = """
+shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never;
+varying vec3 wp;
+void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+void fragment() {
+    vec2 c = wp.xz;
+    vec2 g = abs(fract(c - 0.5) - 0.5) / fwidth(c);
+    float line = 1.0 - min(min(g.x, g.y), 1.0);
+    vec2 g4 = abs(fract(c / 4.0 - 0.5) - 0.5) / fwidth(c / 4.0);
+    float major = 1.0 - min(min(g4.x, g4.y), 1.0);
+    float fade = exp(-length(c) * 0.035);
+    ALBEDO = vec3(1.0);
+    ALPHA = (line * 0.05 + major * 0.09) * fade;
+}
+"""
+    grid.shader = sh
+    var plane := PlaneMesh.new()
+    plane.size = Vector2(240, 240)
+    var g := mesh_node(plane, grid)
+    g.position.y = -0.01
+    add_child(g)
     arena = Node3D.new()
     add_child(arena)
     build_arena()
@@ -190,89 +233,106 @@ func build_world() -> void:
 func build_arena() -> void:
     for c in arena.get_children():
         c.queue_free()
-    var img := Image.create(2, 2, false, Image.FORMAT_RGB8)
-    img.set_pixel(0, 0, Color("#16224a"))
-    img.set_pixel(1, 1, Color("#16224a"))
-    img.set_pixel(1, 0, Color("#101a3a"))
-    img.set_pixel(0, 1, Color("#101a3a"))
-    var floor_mat := StandardMaterial3D.new()
-    floor_mat.albedo_texture = ImageTexture.create_from_image(img)
-    floor_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
-    floor_mat.uv1_scale = Vector3(W / 2.0, H / 2.0, 1)
+    var floor_m := mat("#0b0b0e", 1.0, 0.0, 1.0, 0.0, true)   # unlit: stays near-black, like empty space
     var plane := PlaneMesh.new()
     plane.size = Vector2(W, H)
-    arena.add_child(mesh_node(plane, floor_mat))
-    var walls := [["#2ee86b", Vector3(W + 0.6, 0.5, 0.3), Vector3(0, 0.25, -H / 2.0 - 0.15)],
-                  ["#ff3df2", Vector3(W + 0.6, 0.5, 0.3), Vector3(0, 0.25, H / 2.0 + 0.15)],
-                  ["#00e5ff", Vector3(0.3, 0.5, H), Vector3(-W / 2.0 - 0.15, 0.25, 0)],
-                  ["#ffd60a", Vector3(0.3, 0.5, H), Vector3(W / 2.0 + 0.15, 0.25, 0)]]
-    for w in walls:
-        var n := mesh_node(box(w[1]), mat(w[0], 1.5))
-        n.position = w[2]
+    arena.add_child(mesh_node(plane, floor_m))
+    var edge := mat("#ffffff", 0.5, 0.0, 0.35, 0.0, true)
+    for e in [[Vector3(W, 0.02, 0.04), Vector3(0, 0.01, -H / 2.0)], [Vector3(W, 0.02, 0.04), Vector3(0, 0.01, H / 2.0)],
+              [Vector3(0.04, 0.02, H), Vector3(-W / 2.0, 0.01, 0)], [Vector3(0.04, 0.02, H), Vector3(W / 2.0, 0.01, 0)]]:
+        var n := mesh_node(box(e[0]), edge)
+        n.position = e[1]
         arena.add_child(n)
 
 
+# ------------------------------------------------------------------ the fly
 func build_fly() -> void:
     fly = Node3D.new()
-    fly.scale = Vector3.ONE * 1.4
+    fly.scale = Vector3.ONE * 1.35
     add_child(fly)
-    var body := mesh_node(sphere(0.2), mat("#c97b2a"))
-    body.scale = Vector3(1.3, 0.9, 1.0)
-    body.position = Vector3(0, 0.3, 0)
-    fly.add_child(body)
-    parts.body = body
-    var head := mesh_node(sphere(0.14), mat("#6a4420"))
-    head.position = Vector3(0.32, 0.32, 0)
+    var shell := mat("#17171b", 0.32, 0.25)
+    var shell2 := mat("#26262c", 0.4, 0.2)
+    var thorax := mesh_node(sphere(0.19), shell)
+    thorax.scale = Vector3(1.25, 0.95, 1.0)
+    thorax.position = Vector3(0.02, 0.33, 0)
+    fly.add_child(thorax)
+    parts.body = thorax
+    var head := mesh_node(sphere(0.12), shell)
+    head.scale = Vector3(0.8, 0.9, 1.15)
+    head.position = Vector3(0.28, 0.35, 0)
     fly.add_child(head)
     for side in [-1, 1]:
-        var eye := mesh_node(sphere(0.09), mat("#ff2020", 1.2))
-        eye.position = Vector3(0.36, 0.36, 0.1 * side)
+        var eye := mesh_node(sphere(0.085), mat("#33181c", 0.25, 0.1))
+        eye.scale = Vector3(0.95, 1.1, 0.8)
+        eye.position = Vector3(0.3, 0.37, 0.085 * side)
         fly.add_child(eye)
-    var stripes := [["#ffd60a", -0.22, 0.17], ["#2a1a00", -0.36, 0.155], ["#ffd60a", -0.48, 0.13], ["#2a1a00", -0.58, 0.09]]
-    for s in stripes:
-        var seg := mesh_node(sphere(s[2]), mat(s[0]))
-        seg.position = Vector3(s[1], 0.29, 0)
-        fly.add_child(seg)
+        var ant := mesh_node(cyl(0.006, 0.01, 0.14), shell2)
+        ant.position = Vector3(0.39, 0.42, 0.03 * side)
+        ant.rotation = Vector3(0.35 * side, 0, -0.9)
+        fly.add_child(ant)
+    var segs := [[-0.17, 0.155, shell2], [-0.29, 0.15, shell], [-0.4, 0.13, shell2], [-0.5, 0.105, shell], [-0.58, 0.075, shell2]]
+    for sg in segs:
+        var s := mesh_node(sphere(sg[1]), sg[2])
+        s.scale = Vector3(0.9, 0.85, 1.0)
+        s.position = Vector3(sg[0], 0.32 - (0.0 - sg[0]) * 0.06, 0)
+        fly.add_child(s)
+    var wing_m := mat("#d8e4ee", 0.15, 0.0, 0.16)
+    var vein_m := mat("#ffffff", 0.3, 0.0, 0.35, 0.0, true)
     for side in [-1, 1]:
         var pivot := Node3D.new()
-        pivot.position = Vector3(-0.05, 0.42, 0.08 * side)
-        var wing := mesh_node(box(Vector3(0.6, 0.01, 0.22)), mat("#cfeeff", 0.3, 0.45))
-        wing.position = Vector3(-0.28, 0, 0.1 * side)
-        wing.rotation.y = 0.35 * side
+        pivot.position = Vector3(0.0, 0.47, 0.06 * side)
+        var wing := mesh_node(sphere(0.5, 24), wing_m)
+        wing.scale = Vector3(0.62, 0.01, 0.2)
+        wing.position = Vector3(-0.3, 0, 0.08 * side)
+        wing.rotation.y = 0.28 * side
         pivot.add_child(wing)
+        for vz in [-0.03, 0.03]:
+            var vein := mesh_node(box(Vector3(0.52, 0.004, 0.006)), vein_m)
+            vein.position = Vector3(-0.3, 0.004, 0.08 * side + vz)
+            vein.rotation.y = 0.28 * side
+            pivot.add_child(vein)
         fly.add_child(pivot)
         wings.append([pivot, side])
-    var leg_x := [0.18, 0.0, -0.16]
+    var leg_x := [0.13, 0.02, -0.09]
     for i in range(3):
         for side in [-1, 1]:
             var pivot := Node3D.new()
-            pivot.position = Vector3(leg_x[i], 0.24, 0.12 * side)
-            var leg := mesh_node(cyl(0.018, 0.42), mat("#2a1d10"))
-            leg.position = Vector3(0, -0.08, 0.16 * side)
-            leg.rotation.x = -1.05 * side
-            pivot.add_child(leg)
+            pivot.position = Vector3(leg_x[i], 0.27, 0.1 * side)
+            var femur := mesh_node(cyl(0.012, 0.016, 0.22), shell)
+            femur.position = Vector3(0, 0.03, 0.09 * side)
+            femur.rotation.x = -1.15 * side
+            pivot.add_child(femur)
+            var tibia := mesh_node(cyl(0.008, 0.011, 0.3), shell2)
+            tibia.position = Vector3(0, -0.12, 0.22 * side)
+            tibia.rotation.x = -0.35 * side
+            pivot.add_child(tibia)
             fly.add_child(pivot)
             legs.append([pivot, side, i])
-    var prob := mesh_node(cyl(0.025, 0.22), mat("#ff8c1a", 1.0))
-    prob.position = Vector3(0.44, 0.2, 0)
-    prob.rotation.z = 0.9
+    var prob := mesh_node(cyl(0.012, 0.02, 0.2), mat("#3a3a42", 0.4))
+    prob.position = Vector3(0.37, 0.23, 0)
+    prob.rotation.z = 0.85
     prob.visible = false
     fly.add_child(prob)
     parts.prob = prob
+    var blob := mesh_node(cyl(0.45, 0.45, 0.005), mat("#000000", 1.0, 0.0, 0.45, 0.0, true))
+    blob.scale = Vector3(1.4, 1, 0.8)
+    blob.position.y = 0.01
+    fly.add_child(blob)
+    parts.blob = blob
 
 
 func build_threat() -> void:
-    shadow_disc = mesh_node(cyl(1.0, 0.02), mat("#000000", 0.0, 0.55))
+    shadow_disc = mesh_node(cyl(1.0, 1.0, 0.01), mat("#000000", 1.0, 0.0, 0.6, 0.0, true))
     shadow_disc.visible = false
     add_child(shadow_disc)
     bird = Node3D.new()
-    var b := mesh_node(sphere(0.6), mat("#120a2a", 0.4))
-    b.scale = Vector3(1.6, 0.5, 1.0)
-    bird.add_child(b)
+    var body := mesh_node(sphere(0.6), mat("#050507", 0.6))
+    body.scale = Vector3(1.6, 0.45, 0.9)
+    bird.add_child(body)
     for side in [-1, 1]:
-        var wing := mesh_node(box(Vector3(1.0, 0.06, 2.4)), mat("#1d1240", 0.4))
-        wing.position = Vector3(-0.2, 0, 1.3 * side)
-        wing.rotation.x = 0.2 * side
+        var wing := mesh_node(sphere(1.0, 16), mat("#050507", 0.6))
+        wing.scale = Vector3(0.7, 0.04, 1.6)
+        wing.position = Vector3(-0.2, 0, 1.4 * side)
         bird.add_child(wing)
     bird.visible = false
     add_child(bird)
@@ -304,8 +364,7 @@ func on_state(m: Dictionary) -> void:
 func sync_things(m: Dictionary) -> void:
     var want := {}
     for it in m["items"]:
-        var key := "item:%d:%d:%s" % [int(it[0]), int(it[1]), it[2]]
-        want[key] = it
+        want["item:%d:%d:%s" % [int(it[0]), int(it[1]), it[2]]] = it
     for g in m["glass"]:
         want["glass:%d:%d" % [int(g[0]), int(g[1])]] = g
     for r in m["rocks"]:
@@ -328,34 +387,42 @@ func make_thing(key: String, v: Array) -> Node3D:
     var root := Node3D.new()
     root.position = cell_pos(v[0], v[1])
     if key.begins_with("glass:"):
-        var g := mesh_node(box(Vector3(1.0, 1.1, 1.0)), mat("#7fe8ff", 0.4, 0.22))
-        g.position.y = 0.55
+        var g := mesh_node(box(Vector3(1.0, 1.0, 1.0)), mat("#ffffff", 0.05, 0.0, 0.06))
+        g.position.y = 0.5
         root.add_child(g)
+        var top := mesh_node(box(Vector3(1.0, 0.01, 1.0)), mat("#ffffff", 0.3, 0.0, 0.25, 0.0, true))
+        top.position.y = 1.0
+        root.add_child(top)
     elif key.begins_with("rock:"):
-        var r := mesh_node(sphere(0.55), mat("#7a82b8"))
-        r.scale = Vector3(1.0, 0.75, 0.9)
-        r.position.y = 0.35
+        var r := mesh_node(sphere(0.5, 10), mat("#1f1f24", 0.95))
+        r.scale = Vector3(1.0, 0.7, 0.9)
+        r.rotation.y = float(int(v[0]) * 7 + int(v[1]) * 3)
+        r.position.y = 0.3
         root.add_child(r)
     else:
         var kind: String = v[2]
         var n: MeshInstance3D
         if kind == "sugar":
-            n = mesh_node(box(Vector3(0.5, 0.5, 0.5)), mat(FOOD_COLOR[kind], 0.8))
-            n.position.y = 0.25
+            n = mesh_node(box(Vector3(0.42, 0.42, 0.42)), mat("#f4f4f6", 0.35, 0.0, 1.0, 0.35))
+            n.position.y = 0.21
         elif kind == "salt":
-            n = mesh_node(box(Vector3(0.4, 0.4, 0.4)), mat(FOOD_COLOR[kind], 0.4))
-            n.position.y = 0.2
+            n = mesh_node(box(Vector3(0.3, 0.3, 0.3)), mat("#c9c9cf", 0.6))
+            n.position.y = 0.15
         elif kind == "bitter":
-            n = mesh_node(sphere(0.3), mat(FOOD_COLOR[kind], 1.2))
-            n.position.y = 0.25
+            n = mesh_node(sphere(0.26), mat("#050506", 0.08, 0.6))
+            n.position.y = 0.26
+            var ring := mesh_node(cyl(0.34, 0.34, 0.005), mat("#ffffff", 0.3, 0.0, 0.5, 0.0, true))
+            ring.position.y = 0.01
+            root.add_child(ring)
         else:
-            n = mesh_node(sphere(0.3), mat(FOOD_COLOR[kind], 0.6, 0.7))
-            n.position.y = 0.25
+            n = mesh_node(sphere(0.22), mat("#e8f0f8", 0.02, 0.0, 0.25))
+            n.position.y = 0.22
         root.add_child(n)
-        if kind == "sugar" or kind == "bitter":            # smell cloud
-            var cloud := mesh_node(cyl(2.2, 0.02), mat("#2ee86b" if kind == "sugar" else "#c8b84a", 0.6, 0.07, true))
-            cloud.position.y = 0.02
-            root.add_child(cloud)
+        root.move_child(n, 0)
+        if kind == "sugar" or kind == "bitter":             # faint smell haze
+            var haze := mesh_node(cyl(2.2, 2.2, 0.005), mat("#ffffff", 1.0, 0.0, 0.012, 0.0, true))
+            haze.position.y = 0.02
+            root.add_child(haze)
     return root
 
 
@@ -370,51 +437,40 @@ func animate(delta: float) -> void:
         if Vector2(f[0], f[1]).distance_to(last_fly) > 3.0:
             hop = max(hop, 0.6)
         last_fly = Vector2(f[0], f[1])
-        var p := fly.position.lerp(target, clampf(delta * 9.0, 0.0, 1.0))
+        var p := fly.position.lerp(target, clampf(delta * 8.0, 0.0, 1.0))
         hop = max(0.0, hop - delta * 1.6)
         p.y = sin(hop * PI) * 2.2 if hop > 0.0 else 0.0
         fly.position = p
-        fly.rotation.y = lerp_angle(fly.rotation.y, yaw, clampf(delta * 10.0, 0.0, 1.0))
+        fly.rotation.y = lerp_angle(fly.rotation.y, yaw, clampf(delta * 9.0, 0.0, 1.0))
         if moving:
-            walk_phase += delta * 22.0
+            walk_phase += delta * 24.0
         for l in legs:
             var tri := 1.0 if (l[2] + (1 if l[1] > 0 else 0)) % 2 == 0 else -1.0
-            l[0].rotation.y = sin(walk_phase) * 0.45 * tri if moving else 0.0
+            l[0].rotation.y = sin(walk_phase) * 0.4 * tri if moving else lerpf(l[0].rotation.y, 0.0, delta * 8.0)
+            l[0].rotation.x = max(0.0, sin(walk_phase + 1.57)) * 0.15 * tri * l[1] if moving else 0.0
         var flutter: bool = float(st["shadow"]) >= 0.0 or int(st["escaped"]) > 0 or hop > 0.0
         for wg in wings:
-            wg[0].rotation.x = (sin(Time.get_ticks_msec() * 0.06) * 0.6 * wg[1]) if flutter else 0.12 * wg[1]
+            wg[0].rotation.x = (sin(Time.get_ticks_msec() * 0.08) * 0.7 * wg[1]) if flutter else 0.08 * wg[1]
         parts.prob.visible = st["eating"]
         if st["eating"]:
-            parts.prob.scale.y = 1.0 + 0.3 * sin(Time.get_ticks_msec() * 0.02)
-        var body_m: StandardMaterial3D = parts.body.material_override
-        var joy := float(st["joy"])
-        var hurt := float(st["hurt"])
-        body_m.emission_enabled = true
-        if st["eating"]:
-            body_m.emission = Color("#ff8c1a")
-        elif joy - hurt > 0.25:
-            body_m.emission = Color("#ff3df2")
-        elif hurt - joy > 0.25:
-            body_m.emission = Color("#ff2e63")
-        else:
-            body_m.emission = Color("#000000")
-        body_m.emission_energy_multiplier = 0.8
+            parts.prob.scale.y = 1.0 + 0.25 * sin(Time.get_ticks_msec() * 0.02)
+        parts.blob.visible = hop <= 0.0
         var loom := float(st["shadow"])
         shadow_disc.visible = loom >= 0.0
         bird.visible = loom >= 0.0
         if loom >= 0.0:
             var r := 1.0 + 6.0 * loom
-            shadow_disc.position = Vector3(fly.position.x, 0.03, fly.position.z)
+            shadow_disc.position = Vector3(fly.position.x, 0.02, fly.position.z)
             shadow_disc.scale = Vector3(r, 1, r)
-            bird.position = Vector3(fly.position.x - 2.0 + 2.0 * loom, 9.0 - 7.0 * loom, fly.position.z)
-    # camera: orbit (right-drag), zoom (wheel), follow the fly (F)
-    var target_c := Vector3(fly.position.x, 0, fly.position.z) if follow else Vector3.ZERO
-    var d := cam_dist * (0.4 if follow else 1.4)
-    cam.position = target_c + Vector3(sin(cam_yaw) * cos(cam_pitch), sin(cam_pitch), cos(cam_yaw) * cos(cam_pitch)) * d
+            shadow_disc.material_override.albedo_color.a = 0.25 + 0.45 * loom
+            bird.position = Vector3(fly.position.x - 2.0 + 2.0 * loom, 10.0 - 8.0 * loom, fly.position.z)
+    var target_c := Vector3(fly.position.x, 0.3, fly.position.z) if follow else Vector3.ZERO
+    var d := cam_dist * (0.42 if follow else 1.35)
+    var want := target_c + Vector3(sin(cam_yaw) * cos(cam_pitch), sin(cam_pitch), cos(cam_yaw) * cos(cam_pitch)) * d
+    cam.position = cam.position.lerp(want, clampf(delta * 4.0, 0.0, 1.0))
     cam.look_at(target_c, Vector3.UP)
-    # brain: slow spin, firing neurons glow and fade
     if brain_mm != null:
-        brain_pivot.rotation.y = sin(Time.get_ticks_msec() * 0.0004) * 0.6   # sway around the front view
+        brain_pivot.rotation.y = sin(Time.get_ticks_msec() * 0.00035) * 0.55
         var fade := pow(0.04, delta)
         for i in brain_glow.keys():
             var g: float = brain_glow[i] * fade
@@ -424,7 +480,8 @@ func animate(delta: float) -> void:
             else:
                 brain_glow[i] = g
                 var c = brain_cat[i]
-                var lit_col := Color(CAT[c]) if CAT.has(c) else brain_rest[i] * 4.0
+                var lit_col := Color(CAT[c]) if CAT.has(c) else (brain_rest[i] * 2.6)
+                lit_col.a = 1.0
                 brain_mm.set_instance_color(i, brain_rest[i].lerp(lit_col, g))
 
 
@@ -433,7 +490,7 @@ func _unhandled_input(event: InputEvent) -> void:
         if event.button_index == MOUSE_BUTTON_RIGHT:
             orbiting = event.pressed
         elif event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
-            cam_dist = max(8.0, cam_dist * 0.9)
+            cam_dist = max(6.0, cam_dist * 0.9)
         elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
             cam_dist = min(80.0, cam_dist * 1.1)
         elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed and tool != "":
@@ -442,7 +499,7 @@ func _unhandled_input(event: InputEvent) -> void:
                 send({"cmd": "place", "kind": tool, "x": int(floor(hit.x + W / 2.0)), "y": int(floor(hit.z + H / 2.0))})
     elif event is InputEventMouseMotion and orbiting:
         cam_yaw -= event.relative.x * 0.006
-        cam_pitch = clampf(cam_pitch + event.relative.y * 0.006, 0.25, 1.5)
+        cam_pitch = clampf(cam_pitch + event.relative.y * 0.006, 0.15, 1.5)
     elif event is InputEventKey and event.pressed and not event.echo:
         var moves := {KEY_UP: [0, -1], KEY_DOWN: [0, 1], KEY_LEFT: [-1, 0], KEY_RIGHT: [1, 0]}
         if moves.has(event.keycode):
@@ -453,17 +510,18 @@ func _unhandled_input(event: InputEvent) -> void:
             send({"cmd": "action", "name": "pause"})
 
 
-# ------------------------------------------------------------------ the 3D brain
+# ------------------------------------------------------------------ the brain: the only colour
 func build_brain(pos: Array, cats: Array) -> void:
     var vp := SubViewport.new()
-    vp.size = Vector2i(560, 360)
+    vp.size = Vector2i(680, 520)
     vp.own_world_3d = true
     vp.transparent_bg = true
+    vp.msaa_3d = Viewport.MSAA_4X
     vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
     add_child(vp)
     var bcam := Camera3D.new()
-    bcam.position = Vector3(0, 0.25, 3.2)
-    bcam.fov = 40
+    bcam.position = Vector3(0, 0.15, 2.45)
+    bcam.fov = 38
     vp.add_child(bcam)
     bcam.look_at(Vector3.ZERO, Vector3.UP)
     bcam.current = true
@@ -473,7 +531,7 @@ func build_brain(pos: Array, cats: Array) -> void:
     brain_mm = MultiMesh.new()
     brain_mm.transform_format = MultiMesh.TRANSFORM_3D
     brain_mm.use_colors = true
-    brain_mm.mesh = box(Vector3(0.012, 0.012, 0.012))
+    brain_mm.mesh = box(Vector3(0.011, 0.011, 0.011))
     brain_mm.instance_count = n
     brain_rest.resize(n)
     brain_cat.resize(n)
@@ -483,7 +541,7 @@ func build_brain(pos: Array, cats: Array) -> void:
         var z: float = pos[i * 3 + 2]
         brain_mm.set_instance_transform(i, Transform3D(Basis(), Vector3(x, -y, z)))
         var band := clampi(int((x + 1.0) * 0.5 * AREA.size()), 0, AREA.size() - 1)
-        var rest := Color(AREA[band]) * 0.42
+        var rest := Color(AREA[band]) * 0.38
         rest.a = 1.0
         brain_rest[i] = rest
         brain_cat[i] = int(cats[i])
@@ -498,25 +556,25 @@ func build_brain(pos: Array, cats: Array) -> void:
     ui.brain_view.texture = vp.get_texture()
 
 
-# ------------------------------------------------------------------ UI
-func style(bg: String, radius := 6) -> StyleBoxFlat:
+# ------------------------------------------------------------------ UI: quiet, monochrome
+func flat(bg: String, border := "", radius := 2, pad := 8) -> StyleBoxFlat:
     var s := StyleBoxFlat.new()
     s.bg_color = Color(bg)
     s.set_corner_radius_all(radius)
-    s.set_content_margin_all(6)
+    s.set_content_margin_all(pad)
+    if border != "":
+        s.border_color = Color(border)
+        s.set_border_width_all(1)
     return s
 
 
-func panel(color: String, border: String) -> PanelContainer:
+func glass_panel() -> PanelContainer:
     var p := PanelContainer.new()
-    var s := style(color, 10)
-    s.border_color = Color(border)
-    s.set_border_width_all(2)
-    p.add_theme_stylebox_override("panel", s)
+    p.add_theme_stylebox_override("panel", flat("#0c0c10d0", LINE, 4, 14))
     return p
 
 
-func label(text: String, color := "#f4f4ff", size := 15) -> Label:
+func label(text: String, color := INK, size := 14) -> Label:
     var l := Label.new()
     l.text = text
     l.add_theme_color_override("font_color", Color(color))
@@ -524,7 +582,12 @@ func label(text: String, color := "#f4f4ff", size := 15) -> Label:
     return l
 
 
-func rich(size := 15) -> RichTextLabel:
+func caps(text: String) -> Label:
+    var l := label(text.to_upper(), DIM, 11)
+    return l
+
+
+func rich(size := 13) -> RichTextLabel:
     var r := RichTextLabel.new()
     r.bbcode_enabled = true
     r.fit_content = true
@@ -532,29 +595,31 @@ func rich(size := 15) -> RichTextLabel:
     r.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
     r.add_theme_font_size_override("normal_font_size", size)
     r.add_theme_font_size_override("bold_font_size", size)
+    r.add_theme_color_override("default_color", Color(INK))
     return r
 
 
-func button(text: String, bg: String, fg: String, on_press: Callable) -> Button:
+func button(text: String, on_press: Callable) -> Button:
     var b := Button.new()
     b.text = text
-    b.add_theme_stylebox_override("normal", style(bg))
-    b.add_theme_stylebox_override("hover", style(Color(bg).lightened(0.25).to_html()))
-    b.add_theme_stylebox_override("pressed", style(Color(bg).darkened(0.2).to_html()))
-    b.add_theme_color_override("font_color", Color(fg))
-    b.add_theme_color_override("font_hover_color", Color(fg))
-    b.add_theme_font_size_override("font_size", 15)
+    b.add_theme_stylebox_override("normal", flat("#00000000", LINE, 3, 7))
+    b.add_theme_stylebox_override("hover", flat("#ffffff12", "#ffffff40", 3, 7))
+    b.add_theme_stylebox_override("pressed", flat("#ffffff24", "#ffffff60", 3, 7))
+    b.add_theme_stylebox_override("focus", flat("#00000000", "#ffffff40", 3, 7))
+    b.add_theme_color_override("font_color", Color(INK))
+    b.add_theme_color_override("font_hover_color", Color("#ffffff"))
+    b.add_theme_font_size_override("font_size", 13)
     b.alignment = HORIZONTAL_ALIGNMENT_LEFT
     b.pressed.connect(on_press)
     return b
 
 
-func bar(color: String) -> ProgressBar:
+func meter() -> ProgressBar:
     var p := ProgressBar.new()
     p.show_percentage = false
-    p.custom_minimum_size = Vector2(0, 14)
-    p.add_theme_stylebox_override("background", style("#1c2550", 4))
-    p.add_theme_stylebox_override("fill", style(color, 4))
+    p.custom_minimum_size = Vector2(0, 3)
+    p.add_theme_stylebox_override("background", flat("#ffffff14", "", 0, 0))
+    p.add_theme_stylebox_override("fill", flat("#f2f2f4", "", 0, 0))
     return p
 
 
@@ -565,183 +630,203 @@ func build_ui() -> void:
     root.set_anchors_preset(Control.PRESET_FULL_RECT)
     root.mouse_filter = Control.MOUSE_FILTER_IGNORE
     layer.add_child(root)
-    # top bar
-    var top := panel("#1a1250", "#ff3df2")
-    top.set_anchors_preset(Control.PRESET_TOP_WIDE)
-    top.offset_bottom = 46
-    root.add_child(top)
-    var topbox := HBoxContainer.new()
-    top.add_child(topbox)
-    var title := rich(22)
-    title.fit_content = true
-    title.custom_minimum_size = Vector2(420, 0)
-    var t := ""
-    var word := "FLY BRAIN LAB 3D"
-    var rb := ["#ff3b3b", "#ff8c1a", "#ffd60a", "#2ee86b", "#00e5ff", "#3d8bff", "#9b5cff", "#ff3df2"]
-    for i in range(word.length()):
-        t += "[color=%s][b]%s[/b][/color]" % [rb[i % rb.size()], word[i]]
-    title.text = t
-    topbox.add_child(title)
-    ui.score = label("SCORE 0", "#ffd60a", 20)
-    topbox.add_child(ui.score)
-    var spacer := Control.new()
-    spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-    topbox.add_child(spacer)
-    ui.clock = label("", "#8f9bd0", 15)
-    topbox.add_child(ui.clock)
-    # left: actions, scenes, drawing tools
-    var left := panel("#121a3d", "#3d8bff")
-    left.position = Vector2(8, 54)
-    left.size = Vector2(250, 838)
+    # title, top left; numbers, top right
+    var title := VBoxContainer.new()
+    title.position = Vector2(28, 20)
+    title.add_child(label("Fly Brain Lab", "#ffffff", 22))
+    title.add_child(label("138,639 neurons, wired as in a real fruit fly", DIM, 12))
+    root.add_child(title)
+    ui.score = label("0", "#ffffff", 22)
+    ui.score.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+    ui.score.position = Vector2(1372, 20)
+    ui.score.size = Vector2(200, 30)
+    root.add_child(ui.score)
+    ui.clock = label("", DIM, 12)
+    ui.clock.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+    ui.clock.position = Vector2(1072, 52)
+    ui.clock.size = Vector2(500, 20)
+    root.add_child(ui.clock)
+    # left: controls
+    var left := glass_panel()
+    left.position = Vector2(24, 96)
+    left.size = Vector2(230, 780)
     root.add_child(left)
     var scroll := ScrollContainer.new()
+    scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
     left.add_child(scroll)
     var lbox := VBoxContainer.new()
-    lbox.add_theme_constant_override("separation", 5)
+    lbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    lbox.add_theme_constant_override("separation", 4)
     scroll.add_child(lbox)
-    lbox.add_child(label("DO SOMETHING", "#00e5ff", 15))
-    var actions := [["Give it sugar", "sugar", "#ff8c1a", "#1a0b00"], ["Give it salt", "salt", "#ffd60a", "#1a1500"],
-                    ["Give it water", "water", "#3d8bff", "#ffffff"], ["Give it bitter poison", "bitter", "#ff3b3b", "#ffffff"],
-                    ["Scare it once", "scare", "#9b5cff", "#ffffff"], ["Keep scaring it", "keep", "#ff3df2", "#1a0018"],
-                    ["Cover its mouth", "mouth", "#00e5ff", "#00181c"], ["Glass in front of food", "glass", "#00c2a8", "#001a16"],
-                    ["Take the food away", "take", "#2ee86b", "#001a08"], ["Forget what it learned", "forget", "#8a93c8", "#0b1026"]]
+    lbox.add_child(caps("Interact"))
+    var actions := [["Give sugar", "sugar"], ["Give salt", "salt"], ["Give water", "water"], ["Give bitter poison", "bitter"],
+                    ["Scare once", "scare"], ["Keep scaring", "keep"], ["Cover its mouth", "mouth"], ["Glass in front of food", "glass"],
+                    ["Take the food away", "take"], ["Forget what it learned", "forget"]]
     for a in actions:
         var nm: String = a[1]
-        lbox.add_child(button(a[0], a[2], a[3], func(): send({"cmd": "action", "name": nm})))
-    lbox.add_child(label("SCENES", "#00e5ff", 15))
-    var scenes := [["Free roam", "roam"], ["Obstacle course", "obstacles"], ["Pain zone", "pain"], ["Constant threat", "threat"],
-                   ["Glass maze", "maze"], ["Mixed buffet", "feast"], ["Frustration test", "frustrate"], ["Learning test", "learn"]]
-    var scols := ["#2ee86b", "#ff8c1a", "#ff3b3b", "#9b5cff", "#00e5ff", "#ffd60a", "#ff8c1a", "#2ee86b"]
-    for i in range(scenes.size()):
-        var sc: String = scenes[i][1]
-        lbox.add_child(button(scenes[i][0], scols[i], "#0b1026", func(): send({"cmd": "scene", "name": sc})))
-    lbox.add_child(label("DRAW (pick, then click the floor)", "#00e5ff", 13))
+        lbox.add_child(button(a[0], func(): send({"cmd": "action", "name": nm})))
+    lbox.add_child(spacer(10))
+    lbox.add_child(caps("Scenes"))
+    for sc in [["Free roam", "roam"], ["Obstacle course", "obstacles"], ["Pain zone", "pain"], ["Constant threat", "threat"],
+               ["Glass maze", "maze"], ["Mixed buffet", "feast"], ["Frustration test", "frustrate"], ["Learning test", "learn"]]:
+        var name: String = sc[1]
+        lbox.add_child(button(sc[0], func(): send({"cmd": "scene", "name": name})))
+    lbox.add_child(spacer(10))
+    lbox.add_child(caps("Place  (pick, then click the floor)"))
     var tools := HFlowContainer.new()
-    for tl in [["rock", "#8a93c8"], ["glass", "#00c2a8"], ["sugar", "#ff8c1a"], ["bitter", "#ff3b3b"], ["erase", "#d0d4f0"]]:
-        var kind: String = tl[0]
-        var tb := button(kind, tl[1], "#0b1026", func(): pick_tool(kind))
-        tb.custom_minimum_size = Vector2(70, 0)
+    for kind in ["rock", "glass", "sugar", "bitter", "erase"]:
+        var k: String = kind
+        var tb := button(kind, func(): pick_tool(k))
+        tb.custom_minimum_size = Vector2(62, 0)
+        tool_buttons[kind] = tb
         tools.add_child(tb)
     lbox.add_child(tools)
-    lbox.add_child(button("Walk on/off", "#3d8bff", "#ffffff", func(): send({"cmd": "action", "name": "walk"})))
-    lbox.add_child(button("Speed", "#ffd60a", "#1a1500", func(): send({"cmd": "action", "name": "speed"})))
-    lbox.add_child(label("Right-drag: turn camera   Wheel: zoom\nF: follow the fly   Arrows: move it", "#8f9bd0", 12))
-    # right: missions, memory, brain
-    var right := panel("#0f2238", "#ffd60a")
-    right.position = Vector2(1262, 54)
-    right.size = Vector2(330, 838)
+    lbox.add_child(spacer(10))
+    lbox.add_child(button("Walk on / off", func(): send({"cmd": "action", "name": "walk"})))
+    lbox.add_child(button("Speed", func(): send({"cmd": "action", "name": "speed"})))
+    lbox.add_child(spacer(6))
+    lbox.add_child(label("right-drag  orbit\nwheel  zoom\nF  follow / overview\narrows  move it\nspace  pause", DIM, 11))
+    # right: the brain (the only colour), then missions and memory
+    var right := glass_panel()
+    right.position = Vector2(1236, 96)
+    right.size = Vector2(340, 780)
     root.add_child(right)
     var rbox := VBoxContainer.new()
     rbox.add_theme_constant_override("separation", 6)
     right.add_child(rbox)
-    rbox.add_child(label("MISSIONS", "#ffd60a", 17))
-    ui.missions = rich(14)
-    rbox.add_child(ui.missions)
-    rbox.add_child(label("WHAT IT HAS LEARNED", "#2ee86b", 15))
-    ui.memory = rich(14)
-    rbox.add_child(ui.memory)
-    rbox.add_child(label("ITS BRAIN, LIVE (138,639 neurons)", "#00e5ff", 14))
+    rbox.add_child(caps("Its brain, live"))
     ui.brain_view = TextureRect.new()
-    ui.brain_view.custom_minimum_size = Vector2(310, 200)
+    ui.brain_view.custom_minimum_size = Vector2(312, 240)
     ui.brain_view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
     ui.brain_view.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
     rbox.add_child(ui.brain_view)
-    var legend := rich(12)
-    legend.text = "[color=#ff3df2]■[/color] pleasure [color=#ff2e63]■[/color] pain [color=#ff8c1a]■[/color] senses [color=#2ee86b]■[/color] memory [color=#ffd60a]■[/color] decisions"
+    var legend := rich(11)
+    legend.text = "[color=#ff3df2]●[/color] pleasure   [color=#ff2e63]●[/color] pain   [color=#ff8c1a]●[/color] senses   [color=#2ee86b]●[/color] memory   [color=#ffd60a]●[/color] decisions"
     rbox.add_child(legend)
-    # bottom: the five meters and the explanation
-    var bottom := panel("#121a3d", "#2ee86b")
-    bottom.position = Vector2(266, 742)
-    bottom.size = Vector2(988, 150)
+    rbox.add_child(spacer(8))
+    rbox.add_child(caps("Missions"))
+    ui.missions = rich(12)
+    rbox.add_child(ui.missions)
+    rbox.add_child(spacer(6))
+    rbox.add_child(caps("What it has learned"))
+    ui.memory = rich(12)
+    rbox.add_child(ui.memory)
+    # bottom: five quiet meters and one line of explanation
+    var bottom := glass_panel()
+    bottom.position = Vector2(274, 760)
+    bottom.size = Vector2(942, 116)
     root.add_child(bottom)
     var bbox := VBoxContainer.new()
+    bbox.add_theme_constant_override("separation", 8)
     bottom.add_child(bbox)
     var meters := HBoxContainer.new()
-    meters.add_theme_constant_override("separation", 10)
+    meters.add_theme_constant_override("separation", 22)
     bbox.add_child(meters)
-    for mt in [["EAT?", "eat", "#ff8c1a"], ["RUN?", "run", "#ff3b3b"], ["PLEASURE", "joy", "#ff3df2"], ["PAIN", "hurt", "#ff2e63"], ["FRUSTRATION", "frus", "#ffd60a"]]:
+    for mt in [["Eat", "eat"], ["Run", "run"], ["Pleasure", "joy"], ["Pain", "hurt"], ["Frustration", "frus"]]:
         var col := VBoxContainer.new()
         col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-        var head := label(mt[0], mt[2], 14)
-        col.add_child(head)
-        var b := bar(mt[2])
+        col.add_theme_constant_override("separation", 4)
+        var row := HBoxContainer.new()
+        row.add_child(caps(mt[0]))
+        var gap := Control.new()
+        gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+        row.add_child(gap)
+        var val := label("", INK, 12)
+        row.add_child(val)
+        col.add_child(row)
+        var b := meter()
         col.add_child(b)
-        var val := label("", "#f4f4ff", 14)
-        col.add_child(val)
         meters.add_child(col)
         ui["bar_" + mt[1]] = b
         ui["val_" + mt[1]] = val
-    ui.why = rich(14)
+    ui.why = rich(13)
+    ui.why.add_theme_color_override("default_color", Color("#c4c4ca"))
     bbox.add_child(ui.why)
-    # centre: status, mission banner, confetti
-    ui.status = label("Waking the brain...", "#00e5ff", 24)
-    ui.status.position = Vector2(560, 400)
+    # centre: status and a quiet mission notice
+    ui.status = label("waking the brain", DIM, 16)
+    ui.status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+    ui.status.position = Vector2(500, 420)
+    ui.status.size = Vector2(600, 30)
     root.add_child(ui.status)
-    ui.banner = label("", "#ffd60a", 30)
-    ui.banner.position = Vector2(420, 90)
+    ui.banner = label("", "#ffffff", 18)
+    ui.banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+    ui.banner.position = Vector2(400, 100)
+    ui.banner.size = Vector2(800, 30)
     ui.banner.modulate.a = 0.0
     root.add_child(ui.banner)
-    ui.confetti = CPUParticles2D.new()
-    ui.confetti.position = Vector2(760, 160)
-    ui.confetti.emitting = false
-    ui.confetti.one_shot = true
-    ui.confetti.amount = 160
-    ui.confetti.explosiveness = 1.0
-    ui.confetti.lifetime = 2.2
-    ui.confetti.direction = Vector2(0, -1)
-    ui.confetti.spread = 180
-    ui.confetti.initial_velocity_min = 250
-    ui.confetti.initial_velocity_max = 650
-    ui.confetti.gravity = Vector2(0, 700)
-    ui.confetti.scale_amount_min = 4
-    ui.confetti.scale_amount_max = 8
-    var rainbow := Gradient.new()
-    rainbow.offsets = PackedFloat32Array([0.0, 0.17, 0.33, 0.5, 0.67, 0.83, 1.0])
-    rainbow.colors = PackedColorArray([Color("#ff3b3b"), Color("#ff8c1a"), Color("#ffd60a"), Color("#2ee86b"), Color("#00e5ff"), Color("#3d8bff"), Color("#ff3df2")])
-    ui.confetti.color_initial_ramp = rainbow
-    root.add_child(ui.confetti)
+    ui.sparks = CPUParticles2D.new()
+    ui.sparks.position = Vector2(800, 116)
+    ui.sparks.emitting = false
+    ui.sparks.one_shot = true
+    ui.sparks.amount = 70
+    ui.sparks.explosiveness = 0.9
+    ui.sparks.lifetime = 1.6
+    ui.sparks.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
+    ui.sparks.emission_rect_extents = Vector2(260, 4)
+    ui.sparks.direction = Vector2(0, -1)
+    ui.sparks.spread = 40
+    ui.sparks.initial_velocity_min = 30
+    ui.sparks.initial_velocity_max = 90
+    ui.sparks.gravity = Vector2(0, -10)
+    ui.sparks.scale_amount_min = 1.5
+    ui.sparks.scale_amount_max = 2.5
+    var fadeout := Gradient.new()
+    fadeout.colors = PackedColorArray([Color(1, 1, 1, 0.9), Color(1, 1, 1, 0.0)])
+    ui.sparks.color_ramp = fadeout
+    root.add_child(ui.sparks)
+
+
+func spacer(h: float) -> Control:
+    var c := Control.new()
+    c.custom_minimum_size = Vector2(0, h)
+    return c
 
 
 func pick_tool(kind: String) -> void:
     tool = "" if tool == kind else kind
+    for k in tool_buttons.keys():
+        tool_buttons[k].add_theme_stylebox_override("normal", flat("#ffffff24" if k == tool else "#00000000", "#ffffff80" if k == tool else LINE, 3, 7))
 
 
 func celebrate(title: String) -> void:
-    ui.banner.text = "MISSION COMPLETE:  " + title
+    ui.banner.text = "mission complete  —  " + title
     ui.banner.modulate.a = 1.0
-    ui.confetti.restart()
-    ui.confetti.emitting = true
+    ui.sparks.restart()
+    ui.sparks.emitting = true
     var tw := create_tween()
     tw.tween_interval(2.5)
-    tw.tween_property(ui.banner, "modulate:a", 0.0, 1.0)
+    tw.tween_property(ui.banner, "modulate:a", 0.0, 1.2)
 
 
 func update_ui(m: Dictionary) -> void:
-    ui.score.text = "   SCORE %d" % int(m["score"])
+    ui.score.text = "%d" % int(m["score"])
     var slow := float(m["slow"])
-    ui.clock.text = "brain time %.1f s   %s   %d neurons firing   %s" % [float(m["t"]), "real time" if slow < 1.15 else "%.1fx slow motion" % slow, int(m["firing"]), "speed: " + str(m["speed"])]
+    ui.clock.text = "%.1f s   ·   %s   ·   %d neurons firing   ·   %s" % [float(m["t"]), "real time" if slow < 1.15 else "%.1fx slower than real time" % slow, int(m["firing"]), str(m["speed"])]
     var eat := float(m["eat"])
     var run := float(m["run"])
     ui.bar_eat.value = clampf(eat / 1.5, 0, 100)
-    ui.val_eat.text = ("YES" if eat >= 20 else "no") + "  %d Hz" % int(eat)
+    ui.val_eat.text = ("yes  " if eat >= 20 else "") + "%d Hz" % int(eat)
     ui.bar_run.value = clampf(run / 2.0, 0, 100)
-    ui.val_run.text = ("YES" if run >= 60 else "no") + "  %d Hz" % int(run)
+    ui.val_run.text = ("yes  " if run >= 60 else "") + "%d Hz" % int(run)
     for k in ["joy", "hurt", "frus"]:
         ui["bar_" + k].value = float(m[k]) * 100.0
         ui["val_" + k].text = "%d%%" % int(float(m[k]) * 100.0)
-    ui.why.text = "[b]" + str(m["why"]) + "[/b]"
+    ui.why.text = str(m["why"])
     var ms := ""
     for row in m["missions"]:
         var done: bool = row[4]
-        ms += "[color=%s]%s %s[/color]  [color=#8f9bd0]+%d[/color]\n[color=#8f9bd0]   %s[/color]\n" % ["#2ee86b" if done else "#f4f4ff", "■" if done else "□", row[1], int(row[3]), row[2]]
+        if done:
+            ms += "[color=#ffffff]●  %s[/color]   [color=%s]%d[/color]\n" % [row[1], DIM, int(row[3])]
+        else:
+            ms += "[color=%s]○  %s   %d[/color]\n[color=#5c5c64]    %s[/color]\n" % [DIM, row[1], int(row[3]), row[2]]
     ui.missions.text = ms
     var mem := ""
     for odor in ["fruity", "musty"]:
         var v := float(m["values"].get(odor, 0.0))
-        var meaning := "means food" if v >= 0.12 else ("means pain" if v <= -0.12 else "no memory yet")
-        mem += "[color=%s]%s smell: %+d%%  %s[/color]\n" % ["#2ee86b" if v > 0 else ("#ff2e63" if v < 0 else "#8f9bd0"), odor, int(v * 100), meaning]
+        var meaning := "means food" if v >= 0.12 else ("means pain" if v <= -0.12 else "nothing yet")
+        mem += "%s smell   [color=%s]%+d%%  %s[/color]\n" % [odor, "#ffffff" if absf(v) >= 0.12 else DIM, int(v * 100), meaning]
     var teach: Array = m["teach"]
-    mem += "teaching now: " + ("[color=#2ee86b]reward dopamine[/color]" if teach[0] > 0 else ("[color=#ff2e63]punishment dopamine[/color]" if teach[1] > 0 else "none"))
+    mem += "[color=%s]teaching: %s[/color]" % [DIM, "reward dopamine" if teach[0] > 0 else ("punishment dopamine" if teach[1] > 0 else "none")]
     ui.memory.text = mem
 
 

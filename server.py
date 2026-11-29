@@ -6,6 +6,7 @@ Listens on 127.0.0.1:47800. Protocol: one JSON object per line, both ways.
   game -> server: {"cmd": "action"|"scene"|"place"|"move", ...} (see sim.Sim.command)
 """
 import json
+import os
 import select
 import socket
 import sys
@@ -18,7 +19,8 @@ from fastbrain import FastBrain
 from lab import ODOR_ORNS, CHUNK_MS
 from sim import Sim
 
-HOST, PORT = '127.0.0.1', 47800
+HOST = '127.0.0.1'
+PORT = int(os.environ.get('FLYBRAIN_PORT', 47800))
 
 
 def send(conn, obj):

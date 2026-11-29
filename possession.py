@@ -1,7 +1,7 @@
 """POSSESSION
 
 A puzzle game played on the real fruit fly brain (FlyWire v783, 138,639 neurons).
-You are the thing in the dark. Each whisper runs the whole brain for 300 ms, twice.
+You are the thing in the dark. Each whisper runs the whole brain for 300 ms.
 Nothing is scripted: every result comes from the wiring.
 
 usage:  python possession.py [level]     play in the full-screen terminal app (tui.py)
@@ -11,7 +11,7 @@ import sys
 
 SUGAR, BITTER = ['LB3c', 'LB3b'], ['LB1a', 'LB1b', 'LB1c', 'LB1d']
 SEIZURE = 5000
-TRIALS = 2
+TRIALS = 1                     # one 300 ms run per whisper; every level clears its goal by a wide margin
 
 LEVELS = [
     dict(name='First Whisper',

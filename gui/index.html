@@ -190,7 +190,7 @@ tr.target td{color:var(--void);font-weight:600}
         </section>
         <section id="readout">
           <div class="eyebrow"><span id="roTitle">readout</span><span id="roSub"></span></div>
-          <div id="roBody"><p class="muted">Queue a neuron type and whisper. The brain runs for 300 ms, twice, and whatever fires shows up here and on the map.</p></div>
+          <div id="roBody"><p class="muted">Queue a neuron type and whisper. The brain runs for 300 ms, and whatever fires shows up here and on the map.</p></div>
         </section>
       </div>
     </aside>
@@ -338,7 +338,7 @@ async function startLevel(i) {
   $('capBig').textContent = 'It does not know you are here.';
   $('capSmall').textContent = `${S.n.toLocaleString()} neurons, each placed where it sits in a real fly's brain.`;
   $('roTitle').textContent = 'readout'; $('roSub').textContent = '';
-  $('roBody').innerHTML = '<p class="muted">Queue a neuron type and whisper. The brain runs for 300 ms, twice, and whatever fires shows up here and on the map.</p>';
+  $('roBody').innerHTML = '<p class="muted">Queue a neuron type and whisper. The brain runs for 300 ms, and whatever fires shows up here and on the map.</p>';
   S.marks = { target: [], wake: [], bind: [] };
   if (lv.kind !== 'firing') { const t = await api('/api/trace?t=' + encodeURIComponent(lv.kind)); S.marks.target = t.idx; S.groupIdx[t.type] = t.idx; }
   for (const w of lv.will) { const t = await api('/api/trace?t=' + encodeURIComponent(w)); S.groupIdx[t.type] = t.idx; }
@@ -407,7 +407,7 @@ async function whisper() {
   if (S.busy) return;
   S.busy = true; renderQueue();
   $('capBig').textContent = 'You whisper.';
-  $('capSmall').textContent = `Running ${S.n.toLocaleString()} neurons for 300 ms, twice…`;
+  $('capSmall').textContent = `Running ${S.n.toLocaleString()} neurons for 300 ms…`;
   try {
     const r = await api('/api/whisper', { level: S.lv, wake: S.wake, bind: S.bind });
     S.left--;

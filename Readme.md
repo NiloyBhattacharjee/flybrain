@@ -2,7 +2,7 @@
 
 # Fly Brain Lab
 
-**A real fruit fly brain, running live, that you can poke, starve, lesion and train.**
+**A real fruit fly brain, running live, that you can poke, starve, drug, lesion and train.**
 
 138,639 neurons and ~15 million synapses, wired exactly as in the FlyWire connectome of an adult
 *Drosophila*, simulated spike by spike in real time and connected to a fly you can watch in 3D.
@@ -21,6 +21,9 @@
 | **Feed it, scare it, frustrate it** | Sugar, salt, water, bitter poison, swooping shadows, a covered mouth, glass in front of food, rocks, heat lamps and cold spots. |
 | **Optogenetics** | Switch real neuron groups on or silence them: taste, smell, touch, hearing, wind, light, temperature, dopamine, and the command neurons for eating, escaping, walking backward, walking forward and steering. |
 | **Inspect any neuron** | Click a cell to see its type, region, transmitter, firing rate and strongest inputs and outputs, then silence that single neuron. |
+| **Drug it** | Picrotoxin (low dose, or a seizure dose that floods the brain with activity), alcohol and octopamine change whole-brain excitation, inhibition and sensory gain. |
+| **Lesion it** | Remove the mushroom bodies (no more learning), all dopamine neurons, the central complex, or either optic lobe, and see which missions break. |
+| **Record from it** | Put electrodes on up to six neurons: live firing traces, a raster of that cell type, and CSV export for your own analysis. |
 | **Teach it** | Pair smells with reward or punishment. Its mushroom body learns, and it will steer toward or away from that smell later. |
 | **Feelings, carefully** | Pleasure and pain meters read out neurons that fire only for good or only for bad stimuli. Hunger changes how its taste neurons respond. |
 | **Missions** | A checklist of experiments to try, from "Feed the fly" to "Implant a memory" and "Puppet steering". |

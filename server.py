@@ -17,7 +17,7 @@ import numpy as np
 from brain import positions3d
 from fastbrain import FastBrain
 from lab import ODOR_ORNS, CHUNK_MS
-from sim import Sim, STIM
+from sim import Sim, STIM, DRUGS, LESIONS
 
 HOST = '127.0.0.1'
 PORT = int(os.environ.get('FLYBRAIN_PORT', 47800))
@@ -62,7 +62,8 @@ def main():
     pos = positions3d(brain.ids)
     init = {'type': 'init', 'w': sim.world.w, 'h': sim.world.h, 'n': brain.n,
             'pos': np.round(pos, 3).ravel().tolist(), 'cat': sim.cat.tolist(),
-            'region': sim.region.tolist(), 'stim': [[k, l, kind] for k, l, _, kind in STIM]}
+            'region': sim.region.tolist(), 'stim': [[k, l, kind] for k, l, _, kind in STIM],
+            'drugs': [[k, l, what] for k, l, *_, what in DRUGS], 'lesions': [list(x) for x in LESIONS]}
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind((HOST, PORT))

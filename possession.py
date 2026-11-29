@@ -62,8 +62,8 @@ LEVELS = [
                'Make it eat anyway. Bind one kind of neuron. Not its senses.',
          goal=('MN9', '>=', 20), will=['LB3c'] + BITTER, max_wake=0, max_bind=1, whispers=7, par=4, bind_taste=False,
          hints=['Whisper with nothing queued, then compare with what sugar alone wakes.',
-                'Somewhere between bitter and MN9 is a neuron that says no. trace MN9, look for −.'],
-         solution=None),
+                'Somewhere between bitter and MN9 is a neuron that says no. It fires only when it tastes bitter.'],
+         solution=dict(bind=['CB0219'])),
 ]
 
 HELP = """[b]COMMANDS[/]

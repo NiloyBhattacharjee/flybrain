@@ -1,0 +1,79 @@
+"""Brain server for the Godot game. python server.py  (play3d.py starts it for you)
+
+Listens on 127.0.0.1:47800. Protocol: one JSON object per line, both ways.
+  server -> game: {"type": "init", ...} once (arena size, 3D neuron positions and colours), then a
+                  {"type": "state", ...} every 50 ms of brain time (see sim.Sim.step)
+  game -> server: {"cmd": "action"|"scene"|"place"|"move", ...} (see sim.Sim.command)
+"""
+import json
+import select
+import socket
+import sys
+import time
+
+import numpy as np
+
+from brain import positions3d
+from fastbrain import FastBrain
+from lab import ODOR_ORNS, CHUNK_MS
+from sim import Sim
+
+HOST, PORT = '127.0.0.1', 47800
+
+
+def send(conn, obj):
+    conn.sendall((json.dumps(obj, separators=(',', ':')) + '\n').encode())
+
+
+def serve(conn, sim, init):
+    send(conn, init)
+    buf = b''
+    while True:
+        t0 = time.perf_counter()
+        while select.select([conn], [], [], 0)[0]:                # take every command waiting
+            data = conn.recv(65536)
+            if not data:
+                return
+            buf += data
+            *lines, buf = buf.split(b'\n')
+            for line in lines:
+                if line.strip():
+                    sim.command(json.loads(line))
+        if sim.paused:
+            time.sleep(0.05)
+            continue
+        send(conn, sim.step())
+        spare = CHUNK_MS / 1000 - (time.perf_counter() - t0)    # keep brain time = real time when we can
+        if spare > 0:
+            time.sleep(spare)
+
+
+def main():
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    print('Waking the brain...', flush=True)
+    brain = FastBrain(fix_smell=True)
+    brain.probe(wake=['LB3c'], ms_run=5)                         # compile the kernel
+    brain.enable_learning(ODOR_ORNS, rate=0.15)
+    sim = Sim(brain)
+    pos = positions3d(brain.ids)
+    init = {'type': 'init', 'w': sim.world.w, 'h': sim.world.h, 'n': brain.n,
+            'pos': np.round(pos, 3).ravel().tolist(), 'cat': sim.cat.tolist()}
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind((HOST, PORT))
+    srv.listen(1)
+    print(f'READY on {HOST}:{PORT}', flush=True)
+    while True:
+        conn, _ = srv.accept()
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        print('game connected', flush=True)
+        try:
+            serve(conn, sim, init)
+        except (ConnectionError, OSError) as e:
+            print('game disconnected:', e, flush=True)
+        finally:
+            conn.close()
+
+
+if __name__ == '__main__':
+    main()

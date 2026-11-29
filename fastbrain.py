@@ -4,7 +4,8 @@ Same equations, parameters, wiring, 0.1 ms time step, 1.8 ms synaptic delay, ref
 and Poisson drive as the Brian2 model (model.py, Shiu et al. 2024), and the same order of
 operations inside each step: update -> threshold -> deliver -> reset. The difference: a neuron at
 rest stays exactly at rest until a spike reaches it, so only neurons that are away from rest are
-updated. Usually that is a few hundred of the 138,639; the step loop is compiled with numba.
+updated. Neurons that provably can't reach threshold sleep and are fast-forwarded exactly when
+input arrives; the step loop is compiled with numba.
 
 python fastbrain.py   compares it with the Brian2 model on the same stimuli
 """
@@ -25,10 +26,14 @@ W_SYN = 0.275                                    # mV per synapse
 W_STIM = W_SYN * 250                             # Poisson input kick, mV (f_poi = 250)
 DELAY = round(1.8 / DT)                          # synaptic delay in steps
 REFRACTORY = round(2.2 / DT)                     # steps
-EPS = 1e-6                                       # mV: closer to rest than this counts as rest
 
 EM, EG = math.exp(-DT / TAU_M), math.exp(-DT / TAU_S)
 K = TAU_S / (TAU_S - TAU_M) * (EG - EM)          # exact solution of dv/dt=(v0-v+g)/tm, dg/dt=-g/ts
+_T_PEAK = math.log(TAU_M / TAU_S) * TAU_M * TAU_S / (TAU_M - TAU_S)
+_KT = 1 << 15                                    # fast-forward lookup tables: e^(-k dt/tau) for k steps
+EMK = EM ** np.arange(_KT)
+EGK = EG ** np.arange(_KT)
+KMAX = 1.001 * (math.exp(-_T_PEAK / TAU_M) - math.exp(-_T_PEAK / TAU_S)) * TAU_S / (TAU_M - TAU_S)  # peak rise per mV of g
 
 
 @njit(cache=True)
@@ -37,13 +42,44 @@ def _seed(seed):
 
 
 @njit(cache=True)
-def _simulate(steps, step0, u, g, a, ea, ka, ainc, last, rfc, ptr, post, w, targets, p, A, na, active, ring, ring_len, spk, counts):
-    """The whole step loop, compiled. Same order as Brian2: update -> threshold -> deliver -> reset."""
+def _advance(i, n, u, g, a, ea, tau_a, last, rfc, tupd):
+    """Bring a sleeping neuron's state forward through step n with the exact solution (no input arrived
+    while it slept, so this equals stepping it every 0.1 ms). Refractory steps stay frozen, as in Brian2."""
+    start = tupd[i]
+    if last[i] + rfc[i] > start:
+        start = last[i] + rfc[i]
+    k = n + 1 - start
+    if k > 0 and (u[i] != 0.0 or g[i] != 0.0 or a[i] != 0.0):
+        if k < EMK.shape[0]:
+            em = EMK[k]
+            eg = EGK[k]
+        else:
+            em = EM ** k
+            eg = EG ** k
+        ui = u[i] * em + g[i] * (TAU_S / (TAU_S - TAU_M) * (eg - em))
+        if a[i] != 0.0:
+            eak = ea ** k
+            ui -= a[i] * (tau_a / (tau_a - TAU_M)) * (eak - em)
+            a[i] = a[i] * eak
+        u[i] = ui
+        g[i] = g[i] * eg
+    tupd[i] = n + 1
+
+
+@njit(cache=True)
+def _simulate(steps, step0, u, g, a, ea, ka, tau_a, ainc, last, rfc, tupd, ptr, post, w, targets, p, A, na, active,
+              ring, ring_len, spk, counts):
+    """The whole step loop, compiled. Same order as Brian2: update -> threshold -> deliver -> reset.
+
+    Lazy updating: a neuron is stepped every 0.1 ms only while it could still reach threshold
+    (u + KMAX*g >= threshold: KMAX is the largest rise its current input can ever cause). Otherwise it
+    sleeps, and is fast-forwarded with the exact solution the moment input reaches it."""
     for s in range(steps):
         n = step0 + s
         slot = n % DELAY
         ns = 0
-        for k in range(na):                                   # update neurons away from rest
+        m = 0
+        for k in range(na):                                   # step the neurons that could fire
             i = A[k]
             if n - last[i] >= rfc[i]:
                 gi = g[i]
@@ -53,9 +89,21 @@ def _simulate(steps, step0, u, g, a, ea, ka, ainc, last, rfc, ptr, post, w, targ
                 if u[i] > V_TH:
                     spk[ns] = i
                     ns += 1
+                    A[m] = i
+                    m += 1
+                    continue
+            if u[i] + KMAX * max(g[i], 0.0) >= V_TH - 1e-6:
+                A[m] = i
+                m += 1
+            else:                                             # can't fire without new input: sleep
+                active[i] = False
+                tupd[i] = n + 1
+        na = m
         for k in range(targets.shape[0]):                      # Poisson drive lands this step
             if p[k] > 0.0 and np.random.random() < p[k]:
                 i = targets[k]
+                if not active[i]:
+                    _advance(i, n, u, g, a, ea, tau_a, last, rfc, tupd)
                 u[i] += W_STIM
                 if not active[i]:
                     active[i] = True
@@ -66,8 +114,10 @@ def _simulate(steps, step0, u, g, a, ea, ka, ainc, last, rfc, ptr, post, w, targ
             for q in range(ptr[j], ptr[j + 1]):
                 i = post[q]
                 if n - last[i] >= rfc[i]:                     # refractory neurons ignore input (as in Brian2)
-                    g[i] += w[q]
                     if not active[i]:
+                        _advance(i, n, u, g, a, ea, tau_a, last, rfc, tupd)
+                    g[i] += w[q]
+                    if not active[i] and u[i] + KMAX * max(g[i], 0.0) >= V_TH - 1e-6:
                         active[i] = True
                         A[na] = i
                         na += 1
@@ -81,19 +131,6 @@ def _simulate(steps, step0, u, g, a, ea, ka, ainc, last, rfc, ptr, post, w, targ
             last[i] = n
             a[i] += ainc
             counts[i] += 1
-        if n % 10 == 0:                                       # drop neurons back at rest
-            m = 0
-            for k in range(na):
-                i = A[k]
-                if abs(u[i]) < EPS and abs(g[i]) < EPS and a[i] < EPS:
-                    u[i] = 0.0
-                    g[i] = 0.0
-                    a[i] = 0.0
-                    active[i] = False
-                else:
-                    A[m] = i
-                    m += 1
-            na = m
     return na
 
 
@@ -133,6 +170,7 @@ class FastBrain(Atlas):
 
     def set_fatigue(self, mv, ms=200.0):
         self.ainc = float(mv)
+        self.tau_a = float(ms)
         self.ea = math.exp(-DT / ms)
         self.ka = ms / (ms - TAU_M) * (self.ea - EM)   # exact: brake a decays with tau ms, acts like -g
 
@@ -141,6 +179,7 @@ class FastBrain(Atlas):
         self.u = np.zeros(self.n)                # v - v_rest, mV
         self.g = np.zeros(self.n)                # synaptic input, mV
         self.last = np.full(self.n, -10 ** 9, np.int64)
+        self.tupd = np.zeros(self.n, np.int64)   # sleeping neurons: state is valid up to this step
         self.active = np.zeros(self.n, np.bool_)
         self.A = np.zeros(self.n, np.int64)      # neurons away from rest: A[:na]
         self.na = 0
@@ -153,7 +192,7 @@ class FastBrain(Atlas):
         """Advance `steps` of 0.1 ms. rates: per-target Hz (aligned with self.targets). Returns spike counts."""
         counts = np.zeros(self.n, np.int64)
         p = np.zeros(len(self.targets)) if rates is None else np.asarray(rates, float) * DT / 1000
-        self.na = _simulate(steps, self.step_n, self.u, self.g, self.a, self.ea, self.ka, self.ainc, self.last, self.rfc, self.ptr, self.post, self.w,
+        self.na = _simulate(steps, self.step_n, self.u, self.g, self.a, self.ea, self.ka, self.tau_a, self.ainc, self.last, self.rfc, self.tupd, self.ptr, self.post, self.w,
                             self.targets, p, self.A, self.na, self.active, self.ring, self.ring_len, self.spk, counts)
         self.step_n += steps
         return counts

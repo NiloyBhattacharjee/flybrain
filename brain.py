@@ -44,6 +44,16 @@ class Atlas:
         return (x - x.min()) / span * 1000, (y - y.min()) / span * 1000, float((x.max() - x.min()) / (y.max() - y.min()))
 
 
+def positions3d(ids):
+    """True 3D position of every neuron, centred, longest axis scaled to -1..1 (z voxels are 10x x/y)."""
+    a = (pd.read_csv(ANN, sep='	', usecols=['root_id', 'pos_x', 'pos_y', 'pos_z'], dtype={'root_id': 'int64'})
+         .drop_duplicates('root_id').set_index('root_id').reindex(ids))
+    p = np.stack([a.pos_x.fillna(a.pos_x.median()), a.pos_y.fillna(a.pos_y.median()),
+                  a.pos_z.fillna(a.pos_z.median()) * 10], 1).astype(float)
+    p -= (p.max(0) + p.min(0)) / 2
+    return p / np.abs(p).max()
+
+
 class Brain(Atlas):
     """The simulated brain: 138,639 neurons and 15 million synapses (about 2.5 GB)."""
 

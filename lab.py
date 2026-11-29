@@ -33,11 +33,12 @@ BITTER = ['LB1a', 'LB1b', 'LB1c', 'LB1d']
 TOUCH = ['BM_Ant', 'BM_Fr', 'BM_FrOr', 'BM_Hau']
 SENSOR_TYPES = ['LB3c', 'LB3d', 'LB3a', 'LPLC2'] + BITTER + TOUCH
 CYAN, BLUE = '#7fd4e8', '#5fa8ff'
+FOOD_COLOUR = {'sugar': AMBER, 'salt': '#f2f2f2', 'bitter': RED, 'water': BLUE}
 FOOD = {  # kind -> (taste neuron types, icon, floor colour)
-    'sugar': (['LB3c'], '🍬', '#3a2a10'),
-    'salt': (['LB3d'], '🧂', '#2e2e2e'),
-    'bitter': (BITTER, '💀', '#3a1212'),
-    'water': (['LB3a'], '💧', '#10243a'),
+    'sugar': (['LB3c'], '▓▓', '#3a2a10'),
+    'salt': (['LB3d'], '▓▓', '#2e2e2e'),
+    'bitter': (BITTER, '▓▓', '#3a1212'),
+    'water': (['LB3a'], '≈≈', '#10243a'),
 }
 CHUNK_MS = 50
 FEED_HZ, ESCAPE_HZ, TOUCH_HZ, PAIN_AVOID = 20, 60, 30, 0.25
@@ -315,19 +316,19 @@ class Arena(Widget):
                 p = (x, y)
                 if p == w.fly:
                     if w.escaped:
-                        out.append('💨', f'on {bg}')
+                        out.append('**', f'bold {VOID} on {bg}')
                     else:
                         glow = ('#5a3a0a' if w.eating else '#4a1030' if self.mood > 0.25 else
                                 '#5a1010' if self.mood < -0.25 else '#3a3a3a' if w.mouth_blocked else bg)
-                        out.append('🪰', f'on {glow}')
+                        out.append('Ж ', f'bold {BONE} on {glow}')
                 elif p in w.rocks:
-                    out.append('🪨', f'on {bg}')
+                    out.append('██', '#6e6355')
                 elif p in w.glass:
                     out.append('▒▒', f'{CYAN} on #0f2a30')
                 elif p in w.items:
                     kind, amount = w.items[p]
                     icon, floor = FOOD[kind][1], FOOD[kind][2]
-                    out.append(icon if amount > 6 else '··', f'{AMBER} on {floor}')
+                    out.append(icon if amount > 6 else '░░', f'{FOOD_COLOUR[kind]} on {floor}')
                 elif p in trail:
                     out.append('• ', f'{"#6b5a8f" if trail[p] > 8 else "#3d3352"} on {bg}')
                 else:
@@ -348,15 +349,15 @@ def gauge(frac, colour, width=18):
 
 
 ACTIONS = [  # (id, label, css class)
-    ('sugar', '🍬  Give it sugar', 'food'), ('salt', '🧂  Give it salt', 'food'),
-    ('water', '💧  Give it water', 'food'), ('bitter', '💀  Give it bitter poison', 'danger'),
-    ('scare', '🦅  Scare it once', 'danger'), ('keep', '🔁  Keep scaring it', 'danger'),
-    ('mouth', '✋  Cover its mouth', 'ctl'), ('glass', '🧊  Glass in front of food', 'ctl'),
-    ('take', '🧹  Take the food away', 'ctl'),
+    ('sugar', 'Give it sugar', 'food'), ('salt', 'Give it salt', 'food'),
+    ('water', 'Give it water', 'food'), ('bitter', 'Give it bitter poison', 'danger'),
+    ('scare', 'Scare it once', 'danger'), ('keep', 'Keep scaring it', 'danger'),
+    ('mouth', 'Cover its mouth', 'ctl'), ('glass', 'Glass in front of food', 'ctl'),
+    ('take', 'Take the food away', 'ctl'),
 ]
 SCENES = [
-    ('roam', '🌿  Free roam'), ('obstacles', '🪨  Obstacle course'), ('pain', '💀  Pain zone'),
-    ('threat', '🦅  Constant threat'), ('maze', '🧊  Glass maze'), ('feast', '🍽  Mixed buffet'),
+    ('roam', 'Free roam'), ('obstacles', 'Obstacle course'), ('pain', 'Pain zone'),
+    ('threat', 'Constant threat'), ('maze', 'Glass maze'), ('feast', 'Mixed buffet'),
 ]
 SCENE_NOTE = {
     'roam': 'An empty floor. Watch it walk. Draw rocks or food in its way.',
@@ -366,7 +367,7 @@ SCENE_NOTE = {
     'maze': 'Sugar inside a glass box with one way in. It can bump around for a long time.',
     'feast': 'Sugar, salt, water and poison scattered around.',
 }
-TOOLS = [('rock', '🪨 rock'), ('glass', '🧊 glass'), ('sugar', '🍬 sugar'), ('bitter', '💀 poison'), ('erase', '🧽 erase')]
+TOOLS = [('rock', 'rock'), ('glass', 'glass'), ('sugar', 'sugar'), ('bitter', 'poison'), ('erase', 'erase')]
 
 
 class LabScreen(Screen):
@@ -394,9 +395,9 @@ class LabScreen(Screen):
 
     def compose(self) -> ComposeResult:
         with Horizontal(id='top'):
-            yield Static(f'[b {VOID}]🪰  FLY BRAIN LAB[/]  [{DIM}]a real fruit fly brain · 138,639 neurons wired as in a real fly[/]', id='brand')
+            yield Static(f'[b {VOID}]FLY BRAIN LAB[/]  [{DIM}]a real fruit fly brain · 138,639 neurons wired as in a real fly[/]', id='brand')
             yield Static('', id='clock')
-            yield Button('⏸ Pause', id='pause')
+            yield Button('Pause', id='pause')
         with Horizontal(id='main'):
             with VerticalScroll(id='left'):
                 yield Static('DO SOMETHING', classes='eyebrow')
@@ -412,7 +413,7 @@ class LabScreen(Screen):
                 with Horizontal(classes='tools'):
                     for key, label in TOOLS[3:]:
                         yield Button(label, id=f't_{key}', classes='tool')
-                yield Button('🚶  Walks on its own: ON  (w)', id='walk', classes='act ctl')
+                yield Button('Walks on its own: ON  (w)', id='walk', classes='act ctl')
             with Vertical(id='center'):
                 yield Arena(self.world, id='arena')
                 with Horizontal(id='decide'):
@@ -558,10 +559,10 @@ class LabScreen(Screen):
             elif key == 'keep':
                 w.keep_scaring = not w.keep_scaring
                 w.next_scare = 0
-                e.button.label = '🔁  Stop scaring it' if w.keep_scaring else '🔁  Keep scaring it'
+                e.button.label = 'Stop scaring it' if w.keep_scaring else 'Keep scaring it'
             elif key == 'mouth':
                 w.mouth_blocked = not w.mouth_blocked
-                e.button.label = '✋  Uncover its mouth' if w.mouth_blocked else '✋  Cover its mouth'
+                e.button.label = 'Uncover its mouth' if w.mouth_blocked else 'Cover its mouth'
             elif key == 'glass':
                 w.glass_in_front()
                 self.sync_walk()
@@ -570,8 +571,8 @@ class LabScreen(Screen):
         elif kind == 's':
             w.scene(key)
             self.scene_note = SCENE_NOTE[key]
-            self.query_one('#a_mouth', Button).label = '✋  Cover its mouth'
-            self.query_one('#a_keep', Button).label = '🔁  Stop scaring it' if w.keep_scaring else '🔁  Keep scaring it'
+            self.query_one('#a_mouth', Button).label = 'Cover its mouth'
+            self.query_one('#a_keep', Button).label = 'Stop scaring it' if w.keep_scaring else 'Keep scaring it'
             self.sync_walk()
         elif kind == 't':
             arena.tool = None if arena.tool == key else key
@@ -583,7 +584,7 @@ class LabScreen(Screen):
         arena.refresh()
 
     def sync_walk(self):
-        self.query_one('#walk', Button).label = f'🚶  Walks on its own: {"ON" if self.world.walking else "OFF"}  (w)'
+        self.query_one('#walk', Button).label = f'Walks on its own: {"ON" if self.world.walking else "OFF"}  (w)'
 
     def action_walk(self):
         self.world.walking = not self.world.walking
@@ -595,7 +596,7 @@ class LabScreen(Screen):
 
     def action_pause(self):
         self.paused = not self.paused
-        self.query_one('#pause', Button).label = '▶ Resume' if self.paused else '⏸ Pause'
+        self.query_one('#pause', Button).label = 'Resume' if self.paused else 'Pause'
 
 
 def check():

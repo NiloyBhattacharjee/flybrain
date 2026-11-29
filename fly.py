@@ -21,13 +21,17 @@ BrianLogger.log_level_error()                # keep brian's warnings off the scr
 
 INTRO = f"""This is a real fruit fly's brain: [b]138,639 neurons[/], each one wired exactly as in a real fly.
 
-You give it things. It senses them. Its brain decides what to do. Nothing is scripted.
+It walks around on its own. You give it things, put obstacles in its way, scare it.
+It senses them, and its brain decides what to do. Nothing is scripted.
 
-Watch two decisions:
-  [b {AMBER}]EAT?[/]  its feeding neuron. When it fires, the fly wants to eat.
-  [b {BLOOD}]RUN?[/]  its escape neuron. When it fires, the fly jumps away.
+Watch four things:
+  [b {AMBER}]EAT?[/]       its feeding neuron. When it fires, it stops and eats.
+  [b {BLOOD}]RUN?[/]       its escape neuron. When it fires, it jumps away.
+  [b #ff6fae]PLEASURE[/]   circuits that light up only for good things (sugar, salt).
+  [b #ff4d4d]PAIN[/]       circuits that light up only for bad things (bitter, a threat).
 
-Use the buttons on the left: give it sugar, scare it, cover its mouth, and so on."""
+[{DIM}]Its walking is a simple built-in pattern (this is a brain model, with no leg circuitry);
+the brain decides when it stops, eats, flees, turns away from pain or backs off an obstacle.[/]"""
 
 
 class Loading(Screen):
@@ -56,7 +60,7 @@ class FlyApp(App):
     CSS = f"""
     Screen {{ background: #0c0a08; color: {BONE}; }}
     Loading {{ align: center middle; }}
-    #introbox {{ width: 84; height: auto; padding: 1 3; border: round {VOID}; background: #14110e; }}
+    #introbox {{ width: 96; height: auto; padding: 1 3; border: round {VOID}; background: #14110e; }}
     #logo {{ content-align: center middle; width: 100%; margin-bottom: 1; }}
     #intro {{ margin-bottom: 1; }}
     #spin {{ height: 1; color: {VOID}; }}
@@ -69,24 +73,32 @@ class FlyApp(App):
     #clock {{ width: auto; height: 3; content-align: right middle; padding: 0 2; }}
     #pause {{ height: 1; margin-top: 1; border: none; min-width: 10; background: #1b1713; color: {BONE}; }}
     #main {{ height: 1fr; }}
-    #left {{ width: 36; background: #14110e; border-right: solid #2d2620; padding: 1 2; }}
-    .eyebrow {{ color: {DIM}; margin-bottom: 1; }}
-    .act {{ width: 100%; height: 3; margin-bottom: 1; background: #1b1713; color: {BONE}; border: tall #2d2620; text-style: bold; }}
-    .act:hover {{ background: #2a2150; border: tall {VOID}; }}
-    #a_sugar {{ color: {AMBER}; }}
-    #a_bitter {{ color: #e07a6e; }}
-    #a_water {{ color: #7fb8ff; }}
-    #a_scare {{ color: {VOID}; }}
-    #a_reset {{ color: {DIM}; }}
-    #tip {{ margin-top: 1; }}
+    #left {{ width: 38; background: #14110e; border-right: solid #2d2620; padding: 1 1; }}
+    .eyebrow {{ color: {DIM}; margin: 1 0 1 1; }}
+    .act {{ width: 100%; height: 1; border: none; margin-bottom: 1; background: #1b1713; color: {BONE};
+            content-align: left middle; padding: 0 1; text-style: bold; }}
+    .act.food {{ background: #2e2210; color: {AMBER}; }}
+    .act.danger {{ background: #2e1414; color: #ff8a80; }}
+    .act.ctl {{ background: #1e1b26; color: #c9b8ff; }}
+    .act.scene {{ background: #142019; color: #9fe0b0; }}
+    .act:hover {{ background: #3a2f78; color: {BONE}; }}
+    .tools {{ height: 2; }}
+    .tool {{ width: 1fr; min-width: 4; height: 1; border: none; margin-right: 1; background: #1b1713; color: {BONE}; }}
+    .tool.picked {{ background: {AMBER}; color: #0c0a08; text-style: bold; }}
+    #walk {{ margin-top: 1; }}
     #center {{ width: 1fr; }}
-    #arena {{ border: round #2d2620; }}
+    #arena {{ border: round #3a3226; border-title-color: {DIM}; }}
     #decide {{ height: 5; }}
-    .box {{ width: 1fr; height: 5; border: round #2d2620; padding: 0 2; margin: 0 1 0 0; }}
-    #why {{ height: 6; padding: 0 2; }}
-    #right {{ width: 58; background: #14110e; border-left: solid #2d2620; padding: 1 1 0 1; }}
-    #signals {{ height: 15; }}
-    #maplabel {{ height: 1; }}
+    .box {{ width: 1fr; height: 5; border: round #2d2620; padding: 0 1; margin-right: 1;
+            border-title-color: {DIM}; border-subtitle-color: #5a5045; }}
+    #eat.on {{ border: round {AMBER}; background: #21180a; border-title-color: {AMBER}; }}
+    #run.on {{ border: round {BLOOD}; background: #221010; border-title-color: {BLOOD}; }}
+    #joy.on {{ border: round #ff6fae; background: #22101a; border-title-color: #ff6fae; }}
+    #hurt.on {{ border: round #ff4d4d; background: #240c0c; border-title-color: #ff4d4d; }}
+    #why {{ height: 5; padding: 0 2; }}
+    #right {{ width: 56; background: #14110e; border-left: solid #2d2620; padding: 1 1 0 1; }}
+    #signals {{ height: 17; }}
+    #legend {{ height: 1; }}
     #map {{ border: round #2d2620; }}
     """
 

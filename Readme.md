@@ -73,13 +73,23 @@ Brian2 2.9 crashes with NumPy 2.4, hence the pin. Loading the connectome takes 1
 
 # Fly Brain Lab
 ```
-.venv\Scripts\python fly.py      # the app
-.venv\Scripts\python lab.py      # tests the world rules (no brain needed)
+.venv\Scripts\python fly.py        # the app
+.venv\Scripts\python lab.py        # tests the world rules (no brain needed)
+.venv\Scripts\python valence.py    # rebuilds the pleasure/pain neuron groups (data/valence.npz)
 ```
-Give the fly sugar, salt, bitter poison or water, scare it with a shadow, cover its mouth, or put
-glass in front of its food, and watch its real brain decide: **EAT?** (feeding neuron MN9) and
-**RUN?** (escape neuron DNp01, the giant fiber). Taste, touch and looming-vision neurons are driven
-by what it senses; the brain runs live in 50 ms chunks (slow motion). Smell is left out: any odor
-input sets off a runaway in the antennal lobe in this model.
+The fly walks around on its own (a simple built-in walking pattern: the model is the brain only,
+with no leg circuitry), and its real brain decides when to override it:
+**EAT** (MN9 fires while food touches it: it stops and eats), **RUN** (giant fiber DNp01: it jumps
+away), **PAIN** (its pain circuits light up on bitter: it turns away), **TOUCH** (head-bristle
+neurons fire after a bump: it backs off).
+
+Give it sugar, salt, water or bitter poison, scare it once or keep scaring it, cover its mouth,
+put glass in front of its food, draw rocks/glass/food on the floor, or pick a scene (obstacle
+course, pain zone, constant threat, glass maze, mixed buffet).
+
+**Pleasure / pain**: we can't ask a fly what it feels. valence.py finds the neurons that fire only
+for good tastes (420) and only for bitter (78) or a looming threat (820); the meters show how lit
+those are. The dopamine reward/punishment cells (PAM/PPL1) aren't used: in this model taste only
+reaches them when the whole brain floods. Smell and heat are left out for the same reason.
 
 The earlier puzzle game is kept at git tag `puzzle-version`.

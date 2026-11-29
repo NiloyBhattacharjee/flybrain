@@ -1,11 +1,14 @@
 """The fly, its little world, and the live screen.  Run the app with:  python fly.py
 
-Press a button (give it sugar, scare it, cover its mouth...) and watch its real brain decide:
-  EAT?  = feeding motor neuron MN9         RUN?  = escape neuron DNp01 (the giant fiber)
-What it senses drives real sensory neurons:
-  taste (food touching it): sugar LB3c · bitter LB1a-d · salt LB3d · water LB3a
-  touch (bumping glass): head bristle neurons      sight (a shadow coming at it): LPLC2
-Smell is left out on purpose: in this model any odor input sets off a runaway in the antennal lobe.
+The fly walks around on its own (a simple built-in walking pattern: this model is the brain
+only, there is no leg circuitry), and its real brain decides when to override that:
+  EAT   feeding neuron MN9 fires while food touches it      -> it stops and eats
+  RUN   escape neuron DNp01 (giant fiber) fires              -> it jumps away
+  PAIN  its pain circuits light up (it stepped on bitter)    -> it turns away
+  TOUCH its head-bristle touch neurons fire (it bumped into something) -> it backs off
+What it senses drives real sensory neurons: taste LB3c/LB1a-d/LB3d/LB3a, touch BM_*, looming LPLC2.
+Pleasure/pain = neurons that respond only to good / only to bad things (see valence.py).
+Smell and heat are left out: in this model they set off a runaway in the antennal lobe.
 
 python lab.py   tests the world rules without loading the brain
 """
@@ -23,98 +26,119 @@ from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Button, Footer, Static
 
-from brainmap import BrainMap, VOID, AMBER, BONE, DIM, BLOOD
+import valence
+from brainmap import BrainMap, VOID, AMBER, BONE, DIM, BLOOD, PINK, RED
 
 BITTER = ['LB1a', 'LB1b', 'LB1c', 'LB1d']
 TOUCH = ['BM_Ant', 'BM_Fr', 'BM_FrOr', 'BM_Hau']
 SENSOR_TYPES = ['LB3c', 'LB3d', 'LB3a', 'LPLC2'] + BITTER + TOUCH
-FOOD = {  # kind -> (taste neuron types, glyph, style)
-    'sugar': (['LB3c'], '▓▓', f'bold {AMBER}'),
-    'salt': (['LB3d'], '▓▓', 'bold #f2f2f2'),
-    'bitter': (BITTER, '▓▓', 'bold #c0504d'),
-    'water': (['LB3a'], '≈≈', 'bold #5fa8ff'),
+CYAN, BLUE = '#7fd4e8', '#5fa8ff'
+FOOD = {  # kind -> (taste neuron types, icon, floor colour)
+    'sugar': (['LB3c'], '🍬', '#3a2a10'),
+    'salt': (['LB3d'], '🧂', '#2e2e2e'),
+    'bitter': (BITTER, '💀', '#3a1212'),
+    'water': (['LB3a'], '💧', '#10243a'),
 }
 CHUNK_MS = 50
-FEED_HZ, ESCAPE_HZ = 20, 60
+FEED_HZ, ESCAPE_HZ, TOUCH_HZ, PAIN_AVOID = 20, 60, 30, 0.25
 STIM_HZ = 150
 HIST = 26
+DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
 
 
 class World:
     """The arena, the fly in it, and the rules. No brain, no UI: testable on its own."""
 
-    def __init__(self, w=36, h=15):
+    def __init__(self, w=52, h=24):
         self.w, self.h = w, h
         self.reset()
 
     def reset(self):
-        self.items = {}            # (x, y) -> [kind, amount]
-        self.glass = set()
+        self.items = {}            # (x, y) -> [kind, amount]; the fly can walk onto food and puddles
+        self.glass, self.rocks = set(), set()
         self.fly = (self.w // 2, self.h // 2)
+        self.heading = 0           # index into DIRS
+        self.walking = True
+        self.trail = deque(maxlen=14)
         self.mouth_blocked = False
         self.shadow = None         # chunks since the shadow appeared, or None
+        self.keep_scaring = False
+        self.next_scare = 0
         self.touch = 0             # chunks of touch input left after a bump
         self.eating = False
-        self.escaped = 0           # chunks to show the escape flash
+        self.escaped = 0
         self.eaten = 0
+        self.doing = 'standing still'
 
-    def free(self, x, y):
-        return 0 <= x < self.w and 0 <= y < self.h and (x, y) not in self.glass and (x, y) not in self.items and (x, y) != self.fly
+    # ---- geometry
+    def blocked(self, x, y):
+        return not (0 <= x < self.w and 0 <= y < self.h) or (x, y) in self.glass or (x, y) in self.rocks
 
-    def neighbours(self):
-        fx, fy = self.fly
-        return [(fx + 1, fy), (fx - 1, fy), (fx, fy - 1), (fx, fy + 1)]
+    def around(self, p=None):
+        fx, fy = p or self.fly
+        return [(fx + dx, fy + dy) for dx, dy in DIRS]
 
-    # ---- the buttons
+    def contact(self):
+        """Tastes under or right beside it: its feet and mouth."""
+        return sorted({self.items[p][0] for p in [self.fly] + self.around() if p in self.items})
+
+    # ---- the buttons and the drawing tools
     def give(self, kind):
-        """Put some food right against the fly (on the first free side)."""
-        for p in self.neighbours():
-            if self.free(*p):
+        for p in [self.fly] + self.around():
+            if not self.blocked(*p) and p not in self.items:
                 self.items[p] = [kind, 20]
                 return True
         return False
+
+    def place(self, x, y, kind):
+        if not (0 <= x < self.w and 0 <= y < self.h) or ((x, y) == self.fly and kind in ('rock', 'glass')):
+            return
+        self.items.pop((x, y), None)
+        self.glass.discard((x, y))
+        self.rocks.discard((x, y))
+        if kind == 'glass':
+            self.glass.add((x, y))
+        elif kind == 'rock':
+            self.rocks.add((x, y))
+        elif kind in FOOD:
+            self.items[(x, y)] = [kind, 20]
 
     def take_food(self):
         self.items.clear()
 
     def glass_in_front(self):
-        """Move its food a few steps away and stand a glass wall in between."""
         kinds = [k for k, _ in self.items.values()] or ['sugar']
         self.items.clear()
         self.glass.clear()
+        self.walking = False
         fx, fy = self.fly
         for i, kind in enumerate(kinds[:3]):
-            y = fy - 1 + i
-            if 0 <= y < self.h and fx + 3 < self.w:
-                self.items[(fx + 3, y)] = [kind, 20]
+            if fx + 3 < self.w and 0 <= fy - 1 + i < self.h:
+                self.items[(fx + 3, fy - 1 + i)] = [kind, 20]
         for y in range(self.h):
             if fx + 2 < self.w:
                 self.glass.add((fx + 2, y))
+        self.heading = 0
 
     def scare(self):
         if self.shadow is None:
             self.shadow = 0
 
     def move(self, dx, dy):
-        """Step the fly. Glass stops it and it feels the bump. Returns True if it moved."""
+        """Step the fly (by hand or by its walking pattern). Bumping something registers a touch."""
         x, y = self.fly[0] + dx, self.fly[1] + dy
-        if (x, y) in self.glass:
-            self.touch = 4
+        if self.blocked(x, y):
+            self.touch = 3
             return False
-        if self.free(x, y):
-            self.fly = (x, y)
-            return True
-        return False
+        self.trail.append(self.fly)
+        self.fly = (x, y)
+        return True
 
-    # ---- senses in, decisions out
-    def contact(self):
-        return sorted({self.items[p][0] for p in self.neighbours() if p in self.items})
-
+    # ---- senses in
     def loom(self):
         return 0.0 if self.shadow is None else min(1.0, (self.shadow + 1) / 8)
 
     def senses(self):
-        """{neuron type: Hz} for what the fly senses right now."""
         rates = {}
         for kind in self.contact():
             for t in FOOD[kind][0]:
@@ -126,36 +150,127 @@ class World:
             rates['LPLC2'] = STIM_HZ * self.loom()
         return rates
 
-    def react(self, mn9, dnp01):
-        """Apply what the brain decided during the last chunk. Returns a list of events."""
+    # ---- decisions out
+    def react(self, eat_hz, run_hz, touch_hz=0.0, pain=0.0):
+        """What it does in this 50 ms, given what its brain just decided. Returns events."""
         events = []
         self.touch = max(0, self.touch - 1)
         self.escaped = max(0, self.escaped - 1)
         if self.shadow is not None:
             self.shadow += 1
-        if dnp01 >= ESCAPE_HZ and self.shadow is not None:
+            if self.shadow > 40:               # the shadow passes if it never fled
+                self.shadow = None
+        if self.keep_scaring and self.shadow is None:
+            self.next_scare -= 1
+            if self.next_scare <= 0:
+                self.shadow = 0
+                self.next_scare = random.randint(30, 45)
+        if run_hz >= ESCAPE_HZ and self.shadow is not None:
             self.jump()
-            events.append('escape')
-        touching = [p for p in self.neighbours() if p in self.items]
-        self.eating = mn9 >= FEED_HZ and bool(touching) and not self.mouth_blocked
+            self.doing = 'jumped away (escape)'
+            return events + ['escape']
+        food_here = [p for p in [self.fly] + self.around() if p in self.items and self.items[p][0] != 'bitter']
+        self.eating = eat_hz >= FEED_HZ and bool(food_here) and not self.mouth_blocked
         if self.eating:
-            p = touching[0]
+            p = food_here[0]
             self.items[p][1] -= 1
             self.eaten += 1
             if self.items[p][1] <= 0:
                 del self.items[p]
                 events.append('finished')
+            self.doing = 'eating'
+            return events
+        if eat_hz >= FEED_HZ and food_here:
+            self.doing = 'trying to eat (mouth covered)'
+            return events
+        if not self.walking:
+            self.doing = 'standing still'
+            return events
+        if pain >= PAIN_AVOID and 'bitter' in self.contact():
+            self.flee_bitter()
+            self.doing = 'turning away from pain'
+            return events + ['avoid']
+        if touch_hz >= TOUCH_HZ:
+            self.back_off()
+            self.doing = 'backing off an obstacle'
+            return events + ['bump']
+        self.wander()
         return events
 
+    def wander(self):
+        if random.random() < 0.2:
+            self.heading = (self.heading + random.choice((-1, 1))) % 8
+        if self.move(*DIRS[self.heading]):
+            self.doing = 'walking'
+        else:
+            self.doing = 'bumped into something'
+
+    def back_off(self):
+        dx, dy = DIRS[self.heading]
+        self.move(-dx, -dy)
+        self.touch = 0
+        self.heading = (self.heading + random.choice((3, 4, 5))) % 8
+
+    def flee_bitter(self):
+        fx, fy = self.fly
+        bad = [p for p in [self.fly] + self.around() if p in self.items and self.items[p][0] == 'bitter']
+        bx = sum(p[0] for p in bad) / len(bad)
+        by = sum(p[1] for p in bad) / len(bad)
+        best = max(range(8), key=lambda k: (fx + DIRS[k][0] - bx) ** 2 + (fy + DIRS[k][1] - by) ** 2
+                   - (100 if self.blocked(fx + DIRS[k][0], fy + DIRS[k][1]) else 0))
+        self.heading = best
+        self.move(*DIRS[best])
+
     def jump(self):
-        """Giant-fiber escape: leap to a random free spot well away; the shadow is left behind."""
         fx, fy = self.fly
         spots = [(x, y) for x in range(self.w) for y in range(self.h)
-                 if self.free(x, y) and 6 <= abs(x - fx) + abs(y - fy) <= 12]
+                 if not self.blocked(x, y) and 6 <= abs(x - fx) + abs(y - fy) <= 12]
         if spots:
+            self.trail.clear()
             self.fly = random.choice(spots)
         self.shadow = None
         self.escaped = 6
+
+    # ---- scenes
+    def scene(self, name):
+        self.reset()
+        w, h = self.w, self.h
+        if name == 'obstacles':
+            for x in range(6, w - 6, 8):
+                gap = random.randint(2, h - 4)
+                for y in range(h):
+                    if not gap <= y <= gap + 2:
+                        self.rocks.add((x, y))
+            self.fly = (2, h // 2)
+            self.items[(w - 3, h // 2)] = ['sugar', 20]
+        elif name == 'pain':
+            for x in range(12, 20):
+                for y in range(h // 2 - 4, h // 2 + 5):
+                    self.items[(x, y)] = ['bitter', 99]
+            self.fly = (6, h // 2)
+            self.heading = 0
+        elif name == 'threat':
+            self.keep_scaring = True
+            self.next_scare = 8
+            self.give('sugar')
+        elif name == 'maze':
+            for x in range(4, w - 4):
+                self.glass.add((x, 3))
+                self.glass.add((x, h - 4))
+            for y in range(3, h - 3):
+                self.glass.add((4, y))
+                self.glass.add((w - 5, y))
+            for y in range(3, h - 6):
+                self.glass.add((w // 2, y))
+            self.glass.discard((4, h // 2))
+            self.items[(w // 2 + 3, h // 2)] = ['sugar', 20]
+            self.fly = (1, h // 2)
+            self.heading = 0
+        elif name == 'feast':
+            for _ in range(10):
+                p = (random.randrange(w), random.randrange(h))
+                if p != self.fly:
+                    self.items[p] = [random.choice(['sugar', 'sugar', 'salt', 'bitter', 'water']), 20]
 
 
 class Arena(Widget):
@@ -164,44 +279,59 @@ class Arena(Widget):
     def __init__(self, world, **kw):
         super().__init__(**kw)
         self.world = world
-        self.frame = 0
+        self.tool = None
+        self.mood = 0.0            # >0 pleasure, <0 pain, for the glow around the fly
 
     def on_mount(self):
-        self.set_interval(0.25, self.blink)
+        self.set_interval(0.3, self.refresh)
 
-    def blink(self):
-        self.frame += 1
-        self.refresh()
+    def origin(self):
+        w = self.world
+        return max(0, (self.size.width - 2 * w.w) // 2), max(0, (self.size.height - w.h) // 2)
+
+    def on_click(self, e):
+        if self.tool:
+            ox, oy = self.origin()
+            self.world.place((e.x - ox) // 2, e.y - oy, self.tool)
+            self.refresh()
 
     def render(self):
         w = self.world
-        ox = max(0, (self.size.width - 2 * w.w) // 2)
-        oy = max(0, (self.size.height - w.h) // 2)
+        ox, oy = self.origin()
         loom = w.loom()
+        trail = {p: i for i, p in enumerate(w.trail)}
+        fx, fy = w.fly
         out = Text(no_wrap=True, overflow='crop')
         out.append('\n' * oy)
-        fx, fy = w.fly
         for y in range(w.h):
             out.append(' ' * ox)
             for x in range(w.w):
-                shade = w.shadow is not None and (x - fx) ** 2 + ((y - fy) * 2) ** 2 <= (1 + 7 * loom) ** 2 * 4
-                bg = ' on #1d1830' if shade else ''
-                if (x, y) == w.fly:
+                bg = '#16130f' if (x + y) % 2 else '#1a1612'
+                if w.shadow is not None:
+                    d = ((x - fx) ** 2 + ((y - fy) * 2) ** 2) ** 0.5
+                    r = 2 + 14 * loom
+                    if d <= r:
+                        bg = '#2c2050' if d < r * 0.5 else '#221a3d'
+                p = (x, y)
+                if p == w.fly:
                     if w.escaped:
-                        out.append('✶ ', f'bold {VOID}{bg}')
-                    elif w.eating:
-                        out.append('Ж' + ('▸' if self.frame % 2 else '›'), f'bold {AMBER}{bg}')
-                    elif w.mouth_blocked:
-                        out.append('Ж■', f'bold {BONE}{bg}')
+                        out.append('💨', f'on {bg}')
                     else:
-                        out.append('Ж ', f'bold {BONE}{bg}')
-                elif (x, y) in w.glass:
-                    out.append('║ ', f'bold #7fd4e8{bg}')
-                elif (x, y) in w.items:
-                    kind, amount = w.items[(x, y)]
-                    out.append(FOOD[kind][1] if amount > 6 else '░░', FOOD[kind][2] + bg)
+                        glow = ('#5a3a0a' if w.eating else '#4a1030' if self.mood > 0.25 else
+                                '#5a1010' if self.mood < -0.25 else '#3a3a3a' if w.mouth_blocked else bg)
+                        out.append('🪰', f'on {glow}')
+                elif p in w.rocks:
+                    out.append('🪨', f'on {bg}')
+                elif p in w.glass:
+                    out.append('▒▒', f'{CYAN} on #0f2a30')
+                elif p in w.items:
+                    kind, amount = w.items[p]
+                    icon, floor = FOOD[kind][1], FOOD[kind][2]
+                    out.append(icon if amount > 6 else '··', f'{AMBER} on {floor}')
+                elif p in trail:
+                    out.append('• ', f'{"#6b5a8f" if trail[p] > 8 else "#3d3352"} on {bg}')
                 else:
-                    out.append('· ', f'#2f2924{bg}')
+                    out.append('  ', f'on {bg}')
             out.append('\n')
         return out
 
@@ -212,68 +342,107 @@ def spark(values, top):
     return ''.join(bars[min(8, int(v / top * 8 + 0.5))] for v in values)
 
 
-ACTIONS = [  # button id, label
-    ('sugar', 'Give it sugar'), ('salt', 'Give it salt'), ('bitter', 'Give it bitter poison'),
-    ('water', 'Give it water'), ('scare', 'Scare it (a shadow)'), ('mouth', 'Cover its mouth'),
-    ('glass', 'Put glass in front'), ('take', 'Take the food away'), ('reset', 'Start over'),
+def gauge(frac, colour, width=18):
+    n = int(round(min(1.0, max(0.0, frac)) * width))
+    return f'[{colour}]' + '▰' * n + f'[/][#3a332b]' + '▱' * (width - n) + '[/]'
+
+
+ACTIONS = [  # (id, label, css class)
+    ('sugar', '🍬  Give it sugar', 'food'), ('salt', '🧂  Give it salt', 'food'),
+    ('water', '💧  Give it water', 'food'), ('bitter', '💀  Give it bitter poison', 'danger'),
+    ('scare', '🦅  Scare it once', 'danger'), ('keep', '🔁  Keep scaring it', 'danger'),
+    ('mouth', '✋  Cover its mouth', 'ctl'), ('glass', '🧊  Glass in front of food', 'ctl'),
+    ('take', '🧹  Take the food away', 'ctl'),
 ]
+SCENES = [
+    ('roam', '🌿  Free roam'), ('obstacles', '🪨  Obstacle course'), ('pain', '💀  Pain zone'),
+    ('threat', '🦅  Constant threat'), ('maze', '🧊  Glass maze'), ('feast', '🍽  Mixed buffet'),
+]
+SCENE_NOTE = {
+    'roam': 'An empty floor. Watch it walk. Draw rocks or food in its way.',
+    'obstacles': 'Rock walls with gaps, sugar at the far end. Every bump fires its touch neurons and it backs off.',
+    'pain': 'A floor of bitter poison ahead. When its pain circuits light up, it turns away.',
+    'threat': 'It has sugar, but a shadow keeps coming back. Food or fear?',
+    'maze': 'Sugar inside a glass box with one way in. It can bump around for a long time.',
+    'feast': 'Sugar, salt, water and poison scattered around.',
+}
+TOOLS = [('rock', '🪨 rock'), ('glass', '🧊 glass'), ('sugar', '🍬 sugar'), ('bitter', '💀 poison'), ('erase', '🧽 erase')]
 
 
 class LabScreen(Screen):
     BINDINGS = [
         Binding('up', 'move(0,-1)', 'Move fly', priority=True), Binding('down', 'move(0,1)', show=False, priority=True),
         Binding('left', 'move(-1,0)', show=False, priority=True), Binding('right', 'move(1,0)', show=False, priority=True),
-        Binding('space', 'pause', 'Pause'), Binding('ctrl+q', 'app.quit', 'Quit'),
+        Binding('w', 'walk', 'Walk on/off'), Binding('space', 'pause', 'Pause'), Binding('ctrl+q', 'app.quit', 'Quit'),
     ]
-    SIGNALS = [  # label, kind, types, colour
-        ('tastes sugar', 'in', ['LB3c'], AMBER), ('tastes bitter', 'in', BITTER, '#c0504d'),
-        ('tastes salt', 'in', ['LB3d'], '#f2f2f2'), ('tastes water', 'in', ['LB3a'], '#5fa8ff'),
-        ('feels touch', 'in', TOUCH, '#7fd4e8'), ('sees shadow', 'in', ['LPLC2'], VOID),
-        ('EAT    (MN9)', 'out', ['MN9'], AMBER), ('RUN    (giant fiber)', 'out', ['DNp01'], BLOOD),
-    ]
+    SENSES = [('sugar', ['LB3c'], AMBER), ('bitter', BITTER, RED), ('salt', ['LB3d'], '#f2f2f2'),
+              ('water', ['LB3a'], BLUE), ('touch', TOUCH, CYAN), ('shadow', ['LPLC2'], VOID)]
 
     def __init__(self, brain, map_xy):
         super().__init__()
         self.brain, self.map_xy = brain, map_xy
         self.world = World()
-        self.hist = {s[0]: deque([0.0] * HIST, maxlen=HIST) for s in self.SIGNALS}
+        self.val = valence.load()
+        self.hist = {k: deque([0.0] * HIST, maxlen=HIST) for k in
+                     [s[0] for s in self.SENSES] + ['pleasure', 'pain', 'eat', 'run']}
+        self.joy = self.hurt = 0.0
         self.t = 0.0
         self.paused = False
         self.stop = threading.Event()
-        self.flash = ''           # a one-off message, e.g. after an escape
+        self.flash = ''
+        self.scene_note = SCENE_NOTE['roam']
 
     def compose(self) -> ComposeResult:
         with Horizontal(id='top'):
-            yield Static(f'[b]FLY BRAIN LAB[/]  [{DIM}]a real fruit fly brain · 138,639 neurons, wired as in a real fly[/]', id='brand')
+            yield Static(f'[b {VOID}]🪰  FLY BRAIN LAB[/]  [{DIM}]a real fruit fly brain · 138,639 neurons wired as in a real fly[/]', id='brand')
             yield Static('', id='clock')
-            yield Button('Pause', id='pause')
+            yield Button('⏸ Pause', id='pause')
         with Horizontal(id='main'):
             with VerticalScroll(id='left'):
-                yield Static('WHAT DO YOU WANT TO DO?', classes='eyebrow')
-                for key, label in ACTIONS:
-                    yield Button(label, id=f'a_{key}', classes='act')
-                yield Static(f'[{DIM}]Arrow keys move the fly.\nPress buttons one after another to combine things.[/]', id='tip')
+                yield Static('DO SOMETHING', classes='eyebrow')
+                for key, label, cls in ACTIONS:
+                    yield Button(label, id=f'a_{key}', classes=f'act {cls}')
+                yield Static('SCENES', classes='eyebrow')
+                for key, label in SCENES:
+                    yield Button(label, id=f's_{key}', classes='act scene')
+                yield Static('DRAW  (pick, then click the floor)', classes='eyebrow')
+                with Horizontal(classes='tools'):
+                    for key, label in TOOLS[:3]:
+                        yield Button(label, id=f't_{key}', classes='tool')
+                with Horizontal(classes='tools'):
+                    for key, label in TOOLS[3:]:
+                        yield Button(label, id=f't_{key}', classes='tool')
+                yield Button('🚶  Walks on its own: ON  (w)', id='walk', classes='act ctl')
             with Vertical(id='center'):
                 yield Arena(self.world, id='arena')
                 with Horizontal(id='decide'):
                     yield Static('', id='eat', classes='box')
                     yield Static('', id='run', classes='box')
+                    yield Static('', id='joy', classes='box')
+                    yield Static('', id='hurt', classes='box')
                 yield Static('', id='why')
             with Vertical(id='right'):
                 yield Static('', id='signals')
-                yield Static(f'[{DIM}]ITS BRAIN RIGHT NOW  (each dot = one neuron)[/]', id='maplabel')
+                yield Static(f'[{PINK}]■[/] pleasure  [{RED}]■[/] pain  [{AMBER}]■[/] senses  [{VOID}]■[/] decisions  [{BONE}]■[/] other', id='legend')
                 yield BrainMap(id='map')
         yield Footer()
 
     def on_mount(self):
-        b = self.brain
-        self.colour = np.full(b.n, 5, np.uint8)                                  # white: anything firing
-        self.colour[np.concatenate([b.groups[t] for t in SENSOR_TYPES])] = 6     # amber: its senses
-        self.colour[np.concatenate([b.groups['MN9'], b.groups['DNp01']])] = 7    # violet: EAT and RUN
+        b, v = self.brain, self.val
+        self.colour = np.full(b.n, 5, np.uint8)
+        self.colour[v['pleasure']] = 10
+        self.colour[np.concatenate([v['pain_bitter'], v['pain_threat']])] = 11
+        self.colour[np.concatenate([b.groups[t] for t in SENSOR_TYPES])] = 6
+        self.colour[np.concatenate([b.groups['MN9'], b.groups['DNp01']])] = 12
         self.query_one(BrainMap).setup(*self.map_xy)
-        self.query_one('#eat', Static).update(self.box('EAT?', False, 0, AMBER))
-        self.query_one('#run', Static).update(self.box('RUN?', False, 0, BLOOD))
-        self.query_one('#why', Static).update(f'[{DIM}]It is just standing there. Press a button on the left.[/]')
+        self.query_one('#eat').border_title = 'EAT?'
+        self.query_one('#run').border_title = 'RUN?'
+        self.query_one('#joy').border_title = 'PLEASURE'
+        self.query_one('#hurt').border_title = 'PAIN'
+        self.query_one('#joy').border_subtitle = 'good-only circuits'
+        self.query_one('#hurt').border_subtitle = 'bad-only circuits'
+        self.paint_boxes(0, 0)
+        self.query_one('#why', Static).update(f'[{DIM}]{self.scene_note}[/]')
         self.run_brain()
 
     # ---- live loop: what it senses -> 50 ms of brain -> what it does
@@ -292,136 +461,185 @@ class LabScreen(Screen):
             b.live_stop()
 
     def after_chunk(self, rates):
-        b, w = self.brain, self.world
+        b, w, v = self.brain, self.world, self.val
         self.t += CHUNK_MS / 1000
-        val = {}
-        for label, _, types, _ in self.SIGNALS:
-            val[label] = max(b.type_rate(rates, t) for t in types)
-            self.hist[label].append(val[label])
-        eat, run = val['EAT    (MN9)'], val['RUN    (giant fiber)']
-        events = w.react(eat, run)
+        for name, types, _ in self.SENSES:
+            self.hist[name].append(max(b.type_rate(rates, t) for t in types))
+        eat, run = b.type_rate(rates, 'MN9'), b.type_rate(rates, 'DNp01')
+        level = lambda k: rates[v[k]].mean() / float(v[k + '_ref'])
+        self.joy += 0.35 * (min(1.0, level('pleasure')) - self.joy)
+        self.hurt += 0.35 * (min(1.0, max(level('pain_bitter'), level('pain_threat'))) - self.hurt)
+        for k, x in (('eat', eat), ('run', run), ('pleasure', 100 * self.joy), ('pain', 100 * self.hurt)):
+            self.hist[k].append(x)
+        events = w.react(eat, run, self.hist['touch'][-1], self.hurt)
+        arena = self.query_one(Arena)
+        arena.mood = self.joy - self.hurt
         idx = np.flatnonzero(rates > 0)
         self.query_one(BrainMap).show(idx, np.maximum(rates[idx], 30), self.colour[idx])
         if 'escape' in events:
-            self.flash = f'[b {VOID}]It ran! Its escape neuron fired at {run:.0f} Hz and it jumped away from the shadow.[/]'
-        self.query_one('#eat', Static).update(self.box('EAT?', eat >= FEED_HZ, eat, AMBER))
-        self.query_one('#run', Static).update(self.box('RUN?', run >= ESCAPE_HZ, run, BLOOD))
+            self.flash = f'[b {VOID}]It ran! Its escape neuron fired at {run:.0f} Hz and it jumped clear of the shadow.[/]'
+        self.paint_boxes(eat, run)
         self.query_one('#why', Static).update(self.explain(eat, run))
         self.draw_signals(int((rates > 0).sum()))
-        self.query_one('#clock', Static).update(f'[{DIM}]brain time[/] {self.t:5.2f} s  [{DIM}]· running in slow motion[/]')
-        self.query_one('#arena').refresh()
+        self.query_one('#clock', Static).update(f'[{DIM}]brain time[/] [b]{self.t:5.2f} s[/]  [{DIM}]· slow motion[/]')
+        arena.refresh()
 
-    @staticmethod
-    def box(title, yes, hz, colour):
-        word = f'[b {colour}]YES[/]' if yes else f'[{DIM}]no[/]'
-        bar = '█' * min(20, int(hz / 10)) + f'[{DIM}]' + '░' * (20 - min(20, int(hz / 10))) + '[/]'
-        return f'[b]{title}[/]  {word}\n[{colour}]{bar}[/]  [{DIM}]{hz:3.0f} Hz[/]'
+    def paint_boxes(self, eat, run):
+        def box(sel, on, big, frac, colour, sub):
+            node = self.query_one(sel, Static)
+            node.set_class(on, 'on')
+            node.update(f'[b {colour if on else DIM}]{big}[/]  [{DIM}]{sub}[/]\n{gauge(frac, colour)}')
+        box('#eat', eat >= FEED_HZ, 'YES' if eat >= FEED_HZ else 'no', eat / 150, AMBER, f'{eat:.0f} Hz')
+        box('#run', run >= ESCAPE_HZ, 'YES' if run >= ESCAPE_HZ else 'no', run / 200, BLOOD, f'{run:.0f} Hz')
+        box('#joy', self.joy >= 0.2, f'{100 * self.joy:3.0f}%', self.joy, PINK, '')
+        box('#hurt', self.hurt >= 0.2, f'{100 * self.hurt:3.0f}%', self.hurt, RED, '')
 
     def explain(self, eat, run):
         w = self.world
         tastes = w.contact()
-        lines = []
+        lines = [f'[b]It is {w.doing}.[/]']
         if w.shadow is not None:
-            lines.append('A shadow is coming at it. Its eyes\' looming detectors fire, and they drive the escape neuron.')
+            lines.append('A shadow is coming at it: its looming detectors fire and drive the escape neuron.')
         if tastes:
-            lines.append(f'It is touching [b]{" and ".join(tastes)}[/], so its taste neurons fire.')
-        if eat >= FEED_HZ:
-            if w.eating:
-                lines.append(f'[b {AMBER}]Its brain says EAT, and it eats.[/] ({w.eaten} bites so far)')
-            elif w.mouth_blocked:
-                lines.append(f'[b {AMBER}]Its brain keeps saying EAT, but its mouth is covered, so it can\'t.[/] '
-                             f'[{DIM}](This model has no frustration or memory, so the urge never fades.)[/]')
-        elif tastes:
-            if 'bitter' in tastes and ('sugar' in tastes or 'salt' in tastes):
-                lines.append(f'[b #c0504d]The bitter taste cancels the urge to eat.[/]')
-            elif 'bitter' in tastes:
-                lines.append('Bitter alone: no urge to eat.')
-            elif tastes == ['water']:
-                lines.append(f'Water reaches its taste neurons, but nothing downstream responds. [{DIM}](This model has no thirst.)[/]')
-            if w.shadow is not None and ('sugar' in tastes or 'salt' in tastes):
-                lines.append(f'[b {BLOOD}]Fear wins over food: the shadow shuts down the urge to eat.[/]')
-        if w.touch:
-            lines.append('It bumped into the glass and feels it on its head.'
-                         + (' It can\'t reach the food, so it can\'t taste it, and its brain doesn\'t want to eat.' if w.items else ''))
-        if w.glass and w.items and not tastes and not w.touch:
-            lines.append(f'The food is behind glass. Use the arrow keys to walk it into the glass.')
+            lines.append(f'Its feet touch [b]{" and ".join(tastes)}[/].')
+        if eat >= FEED_HZ and w.mouth_blocked:
+            lines.append(f'[{AMBER}]Its brain keeps saying EAT ({eat:.0f} Hz) but its mouth is covered.[/] '
+                         f'[{DIM}]This model has no frustration or memory, so the urge never fades.[/]')
+        if 'bitter' in tastes and ('sugar' in tastes or 'salt' in tastes) and eat < FEED_HZ:
+            lines.append(f'[{RED}]The bitter taste cancels the urge to eat.[/]')
+        if w.shadow is not None and ('sugar' in tastes or 'salt' in tastes) and eat < FEED_HZ:
+            lines.append(f'[{BLOOD}]Fear beats food: the threat shuts down the urge to eat.[/]')
+        if self.joy >= 0.2:
+            lines.append(f'[{PINK}]Its pleasure circuits are lit ({100 * self.joy:.0f}%).[/]')
+        if self.hurt >= 0.2:
+            lines.append(f'[{RED}]Its pain circuits are lit ({100 * self.hurt:.0f}%).[/]')
+        if tastes == ['water']:
+            lines.append(f'[{DIM}]Water reaches its taste neurons but nothing downstream responds: this model has no thirst.[/]')
         if self.flash:
             lines.append(self.flash)
             if not w.escaped:
                 self.flash = ''
-        return '\n'.join(lines) or f'[{DIM}]Nothing is happening to it, so its brain is quiet. Press a button on the left.[/]'
+        if len(lines) == 1:
+            lines.append(f'[{DIM}]{self.scene_note}[/]')
+        return '  '.join(lines)
 
     def draw_signals(self, firing):
-        rows = [f'[b]WHAT IT SENSES[/]']
-        for k, (label, kind, _, colour) in enumerate(self.SIGNALS):
-            if kind == 'out' and self.SIGNALS[k - 1][1] == 'in':
-                rows.append(f'\n[b]WHAT ITS BRAIN DECIDES[/]')
-            h = self.hist[label]
-            rows.append(f'{label:21s}[{colour}]{spark(h, 200)}[/] {h[-1]:4.0f} Hz')
-        rows.append(f'\n[{DIM}]{firing:,} of {self.brain.n:,} neurons firing[/]')
+        rows = [f'[b {AMBER}]WHAT IT SENSES[/]']
+        for name, _, colour in self.SENSES:
+            h = self.hist[name]
+            rows.append(f'  {name:9s}[{colour}]{spark(h, 200)}[/] {h[-1]:4.0f} Hz')
+        rows.append(f'[b {PINK}]HOW IT FEELS[/]')
+        for name, colour in (('pleasure', PINK), ('pain', RED)):
+            h = self.hist[name]
+            rows.append(f'  {name:9s}[{colour}]{spark(h, 100)}[/] {h[-1]:4.0f} %')
+        rows.append(f'[b {VOID}]WHAT IT DECIDES[/]')
+        for name, label, colour in (('eat', 'EAT', AMBER), ('run', 'RUN', BLOOD)):
+            h = self.hist[name]
+            rows.append(f'  {label:9s}[{colour}]{spark(h, 200)}[/] {h[-1]:4.0f} Hz')
+        rows.append(f'[{DIM}]  {firing:,} of {self.brain.n:,} neurons firing[/]')
         self.query_one('#signals', Static).update('\n'.join(rows))
 
     # ---- buttons and keys
     @on(Button.Pressed)
     def pressed(self, e: Button.Pressed):
         bid = e.button.id or ''
-        w = self.world
+        w, arena = self.world, self.query_one(Arena)
+        kind, _, key = bid.partition('_')
         if bid == 'pause':
             return self.action_pause()
-        key = bid.removeprefix('a_')
-        if key in FOOD:
-            if not w.give(key):
-                self.notify('There is no room next to it. Take the food away first.', severity='warning')
-        elif key == 'scare':
-            w.scare()
-        elif key == 'mouth':
-            w.mouth_blocked = not w.mouth_blocked
-            e.button.label = 'Uncover its mouth' if w.mouth_blocked else 'Cover its mouth'
-        elif key == 'glass':
-            w.glass_in_front()
-        elif key == 'take':
-            w.take_food()
-        elif key == 'reset':
-            w.reset()
-            self.query_one('#a_mouth', Button).label = 'Cover its mouth'
+        if bid == 'walk':
+            return self.action_walk()
+        if kind == 'a':
+            if key in FOOD:
+                if not w.give(key):
+                    self.notify('No room around it. Take the food away first.', severity='warning')
+            elif key == 'scare':
+                w.scare()
+            elif key == 'keep':
+                w.keep_scaring = not w.keep_scaring
+                w.next_scare = 0
+                e.button.label = '🔁  Stop scaring it' if w.keep_scaring else '🔁  Keep scaring it'
+            elif key == 'mouth':
+                w.mouth_blocked = not w.mouth_blocked
+                e.button.label = '✋  Uncover its mouth' if w.mouth_blocked else '✋  Cover its mouth'
+            elif key == 'glass':
+                w.glass_in_front()
+                self.sync_walk()
+            elif key == 'take':
+                w.take_food()
+        elif kind == 's':
+            w.scene(key)
+            self.scene_note = SCENE_NOTE[key]
+            self.query_one('#a_mouth', Button).label = '✋  Cover its mouth'
+            self.query_one('#a_keep', Button).label = '🔁  Stop scaring it' if w.keep_scaring else '🔁  Keep scaring it'
+            self.sync_walk()
+        elif kind == 't':
+            arena.tool = None if arena.tool == key else key
+            for b in self.query('.tool'):
+                b.set_class(b.id == f't_{arena.tool}', 'picked')
+            if arena.tool:
+                self.notify(f'Click the floor to place {key}. Click {key} again to stop.', timeout=2)
         self.flash = ''
-        self.query_one('#arena').refresh()
+        arena.refresh()
+
+    def sync_walk(self):
+        self.query_one('#walk', Button).label = f'🚶  Walks on its own: {"ON" if self.world.walking else "OFF"}  (w)'
+
+    def action_walk(self):
+        self.world.walking = not self.world.walking
+        self.sync_walk()
 
     def action_move(self, dx, dy):
         self.world.move(dx, dy)
-        self.query_one('#arena').refresh()
+        self.query_one(Arena).refresh()
 
     def action_pause(self):
         self.paused = not self.paused
-        self.query_one('#pause', Button).label = 'Resume' if self.paused else 'Pause'
+        self.query_one('#pause', Button).label = '▶ Resume' if self.paused else '⏸ Pause'
 
 
 def check():
+    random.seed(1)
     w = World()
     assert w.give('sugar') and w.contact() == ['sugar'] and w.senses()['LB3c'] == STIM_HZ
-    w.react(mn9=80, dnp01=0)
-    assert w.eating and w.eaten == 1, 'EAT command + food touching = a bite'
+    w.react(eat_hz=80, run_hz=0)
+    assert w.eating and w.eaten == 1 and w.doing == 'eating', 'EAT + food touching = a bite, and it stays put'
     w.mouth_blocked = True
-    w.react(mn9=80, dnp01=0)
-    assert not w.eating, 'covered mouth: the command but no bite'
-    w.mouth_blocked = False
-    w.give('bitter')
-    assert set(BITTER) <= set(w.senses()) and 'LB3c' in w.senses(), 'sugar and bitter both tasted'
-    w.glass_in_front()
-    assert not w.contact() and {k for k, _ in w.items.values()} == {'sugar', 'bitter'}, 'food moved behind glass'
-    w.move(1, 0)
-    assert w.move(1, 0) is False and 'BM_Ant' in w.senses(), 'glass stops it and it feels the bump'
-    w.take_food()
-    assert not w.items
+    start = w.fly
+    w.react(eat_hz=80, run_hz=0)
+    assert not w.eating and w.fly == start, 'covered mouth: wants to eat, does not walk off'
+    w.reset()
+    for p in w.around():
+        w.place(*p, 'rock')
+    w.react(0, 0)
+    assert w.doing == 'bumped into something' and 'BM_Ant' in w.senses(), 'a rock stops it and it feels the bump'
+    before = w.heading
+    w.react(0, 0, touch_hz=150)
+    assert w.doing == 'backing off an obstacle' and w.heading != before, 'touch neurons firing -> back off and turn'
+    w.reset()
+    fx, fy = w.fly
+    w.place(fx + 1, fy, 'bitter')
+    assert set(BITTER) <= set(w.senses())
+    w.react(0, 0, pain=0.8)
+    assert w.doing == 'turning away from pain' and abs(w.fly[0] + 1 - (fx + 1)) + abs(w.fly[1] - fy) > 1, 'pain -> moves away from the bitter'
     w.reset()
     w.scare()
     start = w.fly
-    assert 0 < w.senses()['LPLC2'] <= STIM_HZ
-    assert 'escape' in w.react(mn9=0, dnp01=150) and w.fly != start and w.shadow is None, 'RUN command = jump'
+    assert 'escape' in w.react(0, run_hz=150) and w.fly != start and w.shadow is None, 'RUN = jump'
     w.reset()
-    for _ in range(4):
-        w.give('salt')
-    assert not w.give('salt'), 'only four sides to put food on'
+    w.keep_scaring = True
+    scares = 0
+    for _ in range(200):
+        had = w.shadow is not None
+        w.react(0, 0)
+        scares += (w.shadow == 0)
+    assert scares >= 3, 'keep scaring: the shadow keeps coming back'
+    w.reset()
+    moved = sum(w.react(0, 0) == [] and w.doing == 'walking' for _ in range(5))
+    assert moved >= 3 and len(w.trail) >= 3, 'it walks on its own and leaves a trail'
+    for name in SCENE_NOTE:
+        w.scene(name)
+        assert not w.blocked(*w.fly), f'scene {name}: fly starts on open floor'
     print('lab world OK')
 
 

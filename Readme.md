@@ -128,3 +128,19 @@ those are. The dopamine reward/punishment cells (PAM/PPL1) aren't used: in this 
 reaches them when the whole brain floods. Smell and heat are left out for the same reason.
 
 The earlier puzzle game is kept at git tag `puzzle-version`.
+
+# Fly Brain Lab 3D (Godot game)
+```
+winget install GodotEngine.GodotEngine      # once
+.venv\Scripts\python play3d.py              # starts the brain server, then the game
+```
+`server.py` runs the fly's world and its real brain (sim.py = lab.World + fastbrain + feelings +
+learning + missions) and streams state over 127.0.0.1:47800, one JSON line per 50 ms of brain time.
+`godot/main.gd` draws it: a 3D arena, an animated fly (tripod gait, fluttering wings, proboscis, escape
+hop), food, poison, glass, rocks, smell clouds, a swooping shadow, meters, a Missions checklist with
+points and confetti, and a 3D brain of all 138,639 neurons at their real positions lighting up live.
+Right-drag turns the camera, wheel zooms, F toggles following the fly, arrows move it.
+
+**Lazy updating** (fastbrain): a neuron is stepped only while it could still reach threshold; otherwise
+it sleeps and is fast-forwarded with the exact solution when input arrives. Same results as before
+(identical spike counts), 50-100x faster than Brian2 on everyday stimuli; the game runs in real time.

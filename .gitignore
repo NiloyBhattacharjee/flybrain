@@ -3,3 +3,4 @@ __pycache__/
 results/local/
 .claude/settings.local.json
 .possession_save.json
+godot/.godot/

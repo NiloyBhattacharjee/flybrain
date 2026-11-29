@@ -59,6 +59,14 @@ STIM_HZ = 150
 # heat lamps and cold spots: felt by the antenna's temperature receptors, more on the side facing them
 TEMP_TYPES = {'heat': ['TRN_VP2'], 'cold': ['TRN_VP3a', 'TRN_VP3b']}
 TEMP_RANGE = 4.0                                                      # fall-off in cells
+# sleep (an added layer: the wiring alone does not produce sleep). A day lasts 4 minutes.
+CLOCK_PER_CHUNK = 24 / (240 * 20)                                     # hours per 50 ms
+SLEEP_RISE, SLEEP_FALL = 1 / 3200, 1 / 1600       # need builds over 16 h awake, clears over 8 h asleep
+AROUSAL_ASLEEP = 0.3                              # asleep, its senses reach the brain at 30% (higher arousal threshold)
+# a courting male (scripted): his wing song reaches her hearing organ, his pheromones her antenna
+SONG = ['JO-A*', 'JO-B*']
+MALE_SMELLS = ['ORN_DA1', 'ORN_VA1v']             # cVA, and male cuticle smells
+SONG_RANGE = 4
 # hunger: starved flies' sugar neurons respond more and their bitter neurons less (Inagaki et al. 2012, 2014)
 HUNGER_START, HUNGER_RISE, HUNGER_PER_BITE = 0.7, 0.0004, 0.005     # per 50 ms; 0 -> 1 in about 2 minutes
 # descending command neurons that drive walking (Bidaye et al. 2014, 2020; Rayshubskiy et al. 2020)
@@ -74,12 +82,17 @@ class World:
     def __init__(self, w=52, h=24):
         self.w, self.h = w, h
         self.hunger = HUNGER_START
+        self.clock, self.day = 8.0, 1    # hours; lights on 06:00-20:00
+        self.pressure = 0.2              # sleep need 0..1.5 (over 1 = sleep-deprived)
+        self.asleep = False
+        self.keep_awake = False
         self.reset()
 
     def reset(self):
         self.items = {}            # (x, y) -> [kind, amount]; the fly can walk onto food and puddles
         self.glass, self.rocks = set(), set()
         self.temps = {}            # (x, y) -> 'heat' | 'cold'
+        self.male = None           # {'pos': (x, y), 'heading': k} while a male courts her
         self.fly = (self.w // 2, self.h // 2)
         self.heading = 0           # index into DIRS
         self.walking = True
@@ -106,7 +119,8 @@ class World:
 
     # ---- geometry
     def blocked(self, x, y):
-        return not (0 <= x < self.w and 0 <= y < self.h) or (x, y) in self.glass or (x, y) in self.rocks
+        return (not (0 <= x < self.w and 0 <= y < self.h) or (x, y) in self.glass or (x, y) in self.rocks
+                or (self.male is not None and (x, y) == self.male['pos']))
 
     def around(self, p=None):
         fx, fy = p or self.fly
@@ -195,7 +209,16 @@ class World:
         for kind, (left, right) in self.temp_levels().items():
             for t in TEMP_TYPES[kind]:
                 rates[t + '@left'], rates[t + '@right'] = STIM_HZ * left, STIM_HZ * right
-        return rates
+        song = self.singing()
+        if song:
+            for t in SONG:
+                rates[t] = STIM_HZ * song
+        if self.male is not None:
+            d = math.hypot(self.male['pos'][0] - self.fly[0], self.male['pos'][1] - self.fly[1])
+            for t in MALE_SMELLS:
+                rates[t] = SMELL_HZ * math.exp(-d / SMELL_RANGE)
+        sleepy = AROUSAL_ASLEEP if self.asleep else 1 - 0.4 * min(1.0, max(0.0, self.pressure - 1.0))
+        return {t: hz * sleepy for t, hz in rates.items()}
 
     def temp_levels(self):
         """How warm / cold each antenna feels (0..1 per side), from the strongest source of each kind."""
@@ -228,6 +251,41 @@ class World:
         spots = [p for p, (kind, _) in self.items.items() if ODOR_OF.get(kind) == odor]
         return min(spots, key=lambda p: math.hypot(p[0] - fx, p[1] - fy)) if spots else None
 
+    def night(self):
+        return self.clock >= 20 or self.clock < 6
+
+    def singing(self):
+        """How loud the male's song is at her antennae (0..1), or 0 if no male is near."""
+        if self.male is None:
+            return 0.0
+        d = math.hypot(self.male['pos'][0] - self.fly[0], self.male['pos'][1] - self.fly[1])
+        return 0.0 if d > SONG_RANGE else 1.0 - 0.6 * (d - 1) / (SONG_RANGE - 1)
+
+    def bring_male(self):
+        if self.male is not None:
+            self.male = None
+            return
+        fx, fy = self.fly
+        spots = [(x, y) for x in range(self.w) for y in range(self.h)
+                 if not self.blocked(x, y) and 5 <= max(abs(x - fx), abs(y - fy)) <= 7]
+        if spots:
+            self.male = {'pos': random.choice(spots), 'heading': 0}
+
+    def male_step(self):
+        """The male follows her and faces her, as courting males do (scripted, not simulated)."""
+        m = self.male
+        if m is None:
+            return
+        (mx, my), (fx, fy) = m['pos'], self.fly
+        dx, dy = (fx > mx) - (fx < mx), (fy > my) - (fy < my)
+        if (dx, dy) != (0, 0):
+            m['heading'] = DIRS.index((dx, dy))
+        if max(abs(fx - mx), abs(fy - my)) > 2 and random.random() < 0.6:
+            nx, ny = mx + dx, my + dy
+            if not (0 <= nx < self.w and 0 <= ny < self.h) or (nx, ny) in self.glass or (nx, ny) in self.rocks:
+                return
+            m['pos'] = (nx, ny)
+
     def teaching(self):
         """Dopamine teaching signal for this moment: (reward, punishment). In real flies taste drives
         reward (PAM) and punishment (PPL1) dopamine cells; in this model that path is too weak, so the
@@ -253,12 +311,43 @@ class World:
             if self.next_scare <= 0:
                 self.shadow = 0
                 self.next_scare = random.randint(30, 45)
+        self.clock += CLOCK_PER_CHUNK
+        if self.clock >= 24:
+            self.clock -= 24
+            self.day += 1
         self.probing = eat_hz >= FEED_HZ                 # the feeding command reaches its mouth
         if run_hz >= ESCAPE_HZ:                          # the escape neuron fired: it jumps, threat or not
             self.jump()
             self.doing = 'jumping away (escape)'
             self.free_to_walk = True
+            if self.asleep:
+                self.asleep = False
+                events.append('woke')
             return events + ['escape']
+        if self.asleep:
+            self.pressure = max(0.0, self.pressure - SLEEP_FALL)
+            disturbed = self.touch or self.shadow is not None or self.contact() or self.keep_awake or self.singing()
+            if disturbed or self.pressure <= (0.05 if self.night() else 0.2):
+                self.asleep = False
+                events.append('woke')
+                self.doing = 'waking up'
+            else:
+                self.eating, self.probing, self.free_to_walk = False, False, False
+                self.doing = 'asleep'
+                return events
+        else:
+            self.pressure = min(1.5, self.pressure + SLEEP_RISE)
+            calm = not (self.contact() or self.touch or self.shadow is not None or self.eating or self.escaped
+                        or self.singing() or cmd.get('back', 0) >= CMD_HZ or cmd.get('fwd', 0) >= CMD_HZ)
+            if calm and self.pressure + (0.25 if self.night() else 0.0) >= 1.0:
+                if self.keep_awake:
+                    self.touch = 2                                       # a gentle shake, like a deprivation rig
+                    self.doing = 'shaken awake (you keep it awake)'
+                    return events + ['shaken']
+                self.asleep = True
+                self.free_to_walk = False
+                self.doing = 'falling asleep'
+                return events + ['fell_asleep']
         turn = cmd.get('turn', 0.0)
         self.turning = None if abs(turn) < TURN_HZ else ('left' if turn > 0 else 'right')
         if self.turning:
@@ -376,8 +465,11 @@ class World:
             dx, dy = DIRS[self.heading]
             self.move(*((-dx, -dy) if self.motor == 'back' else (dx, dy)))
             return True
-        if not (self.walking and self.free_to_walk) or self.escaped:
+        self.male_step()
+        if not (self.walking and self.free_to_walk) or self.escaped or self.asleep:
             return False
+        if self.pressure > 1.0 and random.random() < 1.5 * (self.pressure - 1.0):
+            return False                                                 # sleep-deprived: sluggish
         before = set(self.contact())
         self.wander()
         if self.doing == 'bumped into something':

@@ -9,9 +9,10 @@ from collections import deque
 import numpy as np
 
 import valence
-from brain import super_classes
+from brain import super_classes, annotation
 from lab import (World, SENSOR_TYPES, BITTER, TOUCH, FRUITY, MUSTY, ODOR_ORNS, CHUNK_MS, FEED_HZ, ESCAPE_HZ,
-                 SPEEDS, LEARNED_TURN, SCENE_NOTE)
+                 SPEEDS, LEARNED_TURN, SCENE_NOTE, CMD_HZ)
+from fastbrain import W_SYN
 
 SENSES = {'sugar': ['LB3c'], 'bitter': BITTER, 'salt': ['LB3d'], 'water': ['LB3a'], 'touch': TOUCH,
           'shadow': ['LPLC2'], 'fruity': FRUITY, 'musty': MUSTY}
@@ -27,6 +28,9 @@ MISSIONS = [  # id, title, how, points
     ('opto_jump', 'Remote control', 'In Brain mode, activate its escape neuron and make it jump with no threat.', 150),
     ('opto_mouth', 'Phantom taste', 'Activate its sugar neurons with no sugar: it reaches out to eat thin air.', 150),
     ('false_memory', 'Implant a memory', 'Pair the musty smell with reward dopamine until it likes poison\'s smell.', 300),
+    ('moonwalk', 'Moonwalk', 'Activate its moonwalker neurons (MDN) and make it walk backward.', 150),
+    ('circle', 'Puppet steering', 'Activate one DNa02 steering neuron until it turns a full circle.', 200),
+    ('sated', 'Full up', 'Feed it until it is full: a sated fly\'s sugar neurons barely answer and it stops eating.', 250),
 ]
 # optogenetics: real neuron groups the player can switch on or silence (Brain mode)
 STIM = [  # key, label, neuron types (or prefix*), what it is
@@ -36,11 +40,32 @@ STIM = [  # key, label, neuron types (or prefix*), what it is
     ('fruity_n', 'Fruity smell receptors', FRUITY, 'senses'),
     ('musty_n', 'Musty smell receptors', MUSTY, 'senses'),
     ('touch_n', 'Head touch bristles', TOUCH, 'senses'),
+    ('heat_n', 'Heat sensors (antenna, VP2)', ['TRN_VP2'], 'temperature & air'),
+    ('cold_n', 'Cold sensors (antenna, VP3)', ['TRN_VP3a', 'TRN_VP3b'], 'temperature & air'),
+    ('moist_n', 'Moist-air sensors (VP5)', ['HRN_VP5'], 'temperature & air'),
+    ('dry_n', 'Dry-air sensors (VP4)', ['HRN_VP4'], 'temperature & air'),
+    ('sound_n', 'Hearing (Johnston organ A, B)', ['JO-A*', 'JO-B*'], 'temperature & air'),
+    ('wind_n', 'Wind and gravity (Johnston organ C, D, E)', ['JO-C*', 'JO-D*', 'JO-E*'], 'temperature & air'),
+    ('light_n', 'Photoreceptors R1-6 (motion, brightness)', ['R1-6'], 'eyes'),
+    ('colour_n', 'Photoreceptors R7, R8 (colour, UV)', ['R7', 'R8'], 'eyes'),
+    ('co2_n', 'CO2 receptors (stress smell)', ['ORN_V'], 'smells'),
+    ('geosmin_n', 'Geosmin receptors (mould, toxic)', ['ORN_DA2'], 'smells'),
+    ('cva_n', 'cVA receptors (male pheromone)', ['ORN_DA1'], 'smells'),
+    ('vinegar_n', 'Acid receptors (vinegar)', ['ORN_DP1m', 'ORN_DC4'], 'smells'),
     ('reward', 'Reward dopamine (PAM)', ['PAM*'], 'teaching'),
     ('punish', 'Punishment dopamine (PPL1)', ['PPL1*'], 'teaching'),
     ('mn9', 'Feeding motor neuron (MN9)', ['MN9'], 'decisions'),
     ('gf', 'Escape neuron (giant fiber)', ['DNp01'], 'decisions'),
+    ('mdn', 'Moonwalker neurons (MDN): walk backward', ['MDN'], 'decisions'),
+    ('dnp09', 'Forward walking (DNp09)', ['DNp09'], 'decisions'),
+    ('dna02_l', 'Steering, left DNa02', ['DNa02@left'], 'decisions'),
+    ('dna02_r', 'Steering, right DNa02', ['DNa02@right'], 'decisions'),
 ]
+TEACHING = ('reward', 'punish')
+# what its brain is telling its body: descending and motor neurons read out every step
+COMMANDS = [('feed', 'MN9', 'eat (MN9)'), ('escape', 'DNp01', 'escape (giant fiber)'), ('back', 'MDN', 'backward (MDN)'),
+            ('fwd', 'DNp09', 'forward (DNp09)'), ('left', 'DNa02@left', 'steer left (DNa02 L)'),
+            ('right', 'DNa02@right', 'steer right (DNa02 R)'), ('thermo', 'DNb05', 'heat/humidity (DNb05)')]
 REGIONS = ['optic', 'central', 'sensory', 'visual_projection', 'ascending', 'descending', 'sensory_ascending',
            'visual_centrifugal', 'motor', 'endocrine', 'other']
 
@@ -65,15 +90,27 @@ class Sim:
         self.note = SCENE_NOTE['roam']
         expand = lambda ts: [t for p in ts for t in ([g for g in brain.groups if g.startswith(p[:-1])] if p.endswith('*') else [p])]
         self.stim_types = {k: expand(ts) for k, _, ts, _ in STIM}
-        self.stim_idx = {k: np.concatenate([brain.groups[t] for t in ts]) for k, ts in self.stim_types.items()}
+        self.stim_idx = {k: np.concatenate([self.idx(t) for t in ts]) for k, ts in self.stim_types.items()}
+        self.cmd_idx = {k: self.idx(t) for k, t, _ in COMMANDS}
+        self.cat[np.concatenate(list(self.cmd_idx.values()))] = 12
+        for k in STIM:                                               # stimulated senses light up as senses
+            if k[3] in ('temperature & air', 'eyes', 'smells'):
+                self.cat[self.stim_idx[k[0]]] = 6
+        self.nt, self.cls = annotation(brain.ids, 'top_nt'), annotation(brain.ids, 'cell_class')
+        self.rates = np.zeros(brain.n)
         self.stim = {k: 'off' for k, *_ in STIM}               # off | on | silenced
         self.log = deque(maxlen=7)
         self.was = {'eating': False, 'teach': (0.0, 0.0)}
         regions = super_classes(brain.ids)
         self.region = np.array([REGIONS.index(r) if r in REGIONS else len(REGIONS) - 1 for r in regions], np.int8)
-        drive = [t for k in ('sugar_n', 'bitter_n', 'loom_n', 'fruity_n', 'musty_n', 'touch_n', 'mn9', 'gf')
-                 for t in self.stim_types[k]]
+        drive = [t.split('@')[0] for k, ts in self.stim_types.items() if k not in TEACHING for t in ts]
         brain.live_start(list(dict.fromkeys(SENSOR_TYPES + drive)))
+
+    def idx(self, t):
+        """Neurons of a type; 'TYPE@left' / 'TYPE@right' for one side."""
+        t, _, side = t.partition('@')
+        ix = self.b.groups.get(t, np.array([], np.int64))
+        return ix[self.b.side[ix] == side] if side else ix
 
     # ---- player commands from the game
     def command(self, c):
@@ -111,12 +148,39 @@ class Sim:
         elif cmd == 'stim' and name in self.stim:
             mode = c.get('mode', 'on')
             new = 'off' if self.stim[name] == mode else mode           # pressing the same mode again turns it off
-            if hasattr(self.b, 'silence') and name not in ('reward', 'punish'):
-                self.b.silence(self.stim_types[name], new == 'silenced')
+            if hasattr(self.b, 'silence_idx') and name not in TEACHING:
+                self.b.silence_idx(self.stim_idx[name], new == 'silenced')
             self.stim[name] = new
             label = next(l for k, l, *_ in STIM if k == name)
             self.note_event({'on': f'you switched on: {label}', 'silenced': f'you silenced: {label}',
                              'off': f'back to normal: {label}'}[new])
+        elif cmd == 'inspect':
+            return self.inspect(int(c['i']))
+        elif cmd == 'lesion' and hasattr(self.b, 'silence_idx'):         # silence one neuron, or bring it back
+            i = int(c['i'])
+            on = i not in getattr(self.b, 'muted', {})
+            self.b.silence_idx([i], on)
+            self.note_event(f'{"you silenced" if on else "you restored"} one neuron: {self.b.label[i]}')
+            return self.inspect(i)
+
+    def inspect(self, i):
+        """Who one neuron is, how fast it fires now, and its strongest partners in the wiring."""
+        b = self.b
+        def top(partners, w):
+            tot, sign = {}, {}
+            for lab, x in zip(b.label[partners], w):
+                tot[lab] = tot.get(lab, 0.0) + abs(x)
+                sign[lab] = sign.get(lab, 0.0) + x
+            best = sorted(tot, key=tot.get, reverse=True)[:6]
+            return [[str(l), int(round(tot[l] / W_SYN)), 'excites' if sign[l] > 0 else 'inhibits'] for l in best]
+        out = slice(b.ptr[i], b.ptr[i + 1])
+        into = np.flatnonzero(b.post == i)
+        pre = np.searchsorted(b.ptr, into, 'right') - 1
+        return {'type': 'neuron', 'i': i, 'id': str(b.ids[i]), 'label': str(b.label[i]),
+                'region': REGIONS[self.region[i]], 'class': str(self.cls[i]), 'side': str(b.side[i]),
+                'nt': str(self.nt[i]), 'rate': round(float(self.rates[i])), 'silenced': i in getattr(b, 'muted', {}),
+                'n_out': int(round(np.abs(b.w0[out]).sum() / W_SYN)), 'n_in': int(round(np.abs(b.w0[into]).sum() / W_SYN)),
+                'out': top(b.post[out], b.w0[out]), 'in': top(pre, b.w0[into])}
 
     # ---- one 50 ms step of brain time
     def step(self):
@@ -133,7 +197,7 @@ class Sim:
             teach = (teach[0], 0.0)
         senses = w.senses()
         for k, mode in self.stim.items():
-            if k in ('reward', 'punish'):
+            if k in TEACHING:
                 continue
             for t in self.stim_types[k]:
                 if mode == 'on':
@@ -141,6 +205,7 @@ class Sim:
                 elif mode == 'silenced':
                     senses.pop(t, None)
         rates = b.live_step(senses, CHUNK_MS, *teach)
+        self.rates = rates
         self.values, self.teach = b.odor_values() if hasattr(b, 'ls') else {}, teach
         spent = time.perf_counter() - t0
         self.t += CHUNK_MS / 1000
@@ -151,7 +216,10 @@ class Sim:
         level = lambda k: rates[v[k]].mean() / float(v[k + '_ref'])
         self.joy += 0.35 * (min(1.0, level('pleasure')) - self.joy)
         self.hurt += 0.35 * (min(1.0, max(level('pain_bitter'), level('pain_threat'))) - self.hurt)
-        events = w.react(eat, run, sense['touch'], self.hurt, self.values)
+        cmds = {k: float(rates[ix].mean()) if len(ix) else 0.0 for k, ix in self.cmd_idx.items()}
+        cmds['feed'], cmds['escape'] = eat, run
+        events = w.react(eat, run, sense['touch'], self.hurt, self.values,
+                         {'back': cmds['back'], 'fwd': cmds['fwd'], 'turn': cmds['left'] - cmds['right']})
         self.budget += (CHUNK_MS / 1000) / SPEEDS[self.speed][1]   # walking steps between brain updates
         while self.budget >= 1:
             w.step()
@@ -159,7 +227,7 @@ class Sim:
         new = self.check_missions(events, eat)
         self.brain_events(events, eat, teach, new)
         lit = np.flatnonzero(rates > 0)
-        lit = lit[np.argsort(-rates[lit])][:1500]
+        lit = lit[np.argsort(-rates[lit])][:2500]
         for k in ('reward', 'punish'):                                   # dopamine stimulation shows on the brain
             if teach[0 if k == 'reward' else 1]:
                 lit = np.concatenate([lit, self.stim_idx[k]])
@@ -177,12 +245,16 @@ class Sim:
             'why': self.explain(eat, run), 'events': events, 'new_missions': new, 'score': self.score,
             'missions': [[m, title, how, pts, m in self.done] for m, title, how, pts in MISSIONS],
             'lit': lit.tolist(), 'probing': w.probing, 'stims': self.stim, 'log': list(self.log),
+            'hunger': round(w.hunger, 3), 'motor': w.motor or '', 'turning': w.turning or '',
+            'cmds': [[label, round(cmds[k])] for k, _, label in COMMANDS],
         }
 
     def check_missions(self, events, eat):
         w, got = self.world, []
         tastes = set(w.contact())
         self.veto_run = self.veto_run + 1 if {'sugar', 'bitter'} <= tastes and eat < FEED_HZ else 0
+        full = 'sugar' in tastes and w.hunger < 0.25 and eat < FEED_HZ and not w.mouth_blocked
+        self.sated_run = self.__dict__.get('sated_run', 0) + 1 if full else 0
         hit = {
             'feed': w.eaten >= 10, 'scare': 'escape' in events, 'bliss': self.joy >= 0.9,
             'veto': self.veto_run >= 6, 'give_up': 'gave_up' in events,
@@ -191,6 +263,9 @@ class Sim:
             'opto_jump': 'escape' in events and self.stim['gf'] == 'on' and w.shadow is None,
             'opto_mouth': self.stim['sugar_n'] == 'on' and w.probing and not w.contact(),
             'false_memory': self.values.get('musty', 0) >= 0.2,
+            'moonwalk': w.motor == 'back' and self.stim['mdn'] == 'on',
+            'circle': w.turns >= 8,
+            'sated': self.sated_run >= 20,
         }
         for m, title, _, pts in MISSIONS:
             if hit[m] and m not in self.done:
@@ -210,6 +285,14 @@ class Sim:
         w = self.world
         if 'escape' in events:
             self.note_event('giant fiber fired: it jumped away')
+        if 'back' in events:
+            self.note_event('MDN fired: it walks backward')
+        if 'fwd' in events:
+            self.note_event('DNp09 fired: it walks forward')
+        if w.turning:
+            self.note_event(f'DNa02 imbalance: it turns {w.turning}')
+        if w.hunger >= 0.95:
+            self.note_event('it is starving')
         if w.eating and not self.was['eating']:
             self.note_event('feeding command (MN9): it starts to eat')
         if 'gave_up' in events:
@@ -247,6 +330,16 @@ class Sim:
             out.append('Punishment dopamine: it is learning the smell around it means pain.')
         elif self.teach[0] and w.odor_levels():
             out.append('Reward dopamine: it is learning the smell around it means food.')
+        if w.motor == 'back':
+            out.append('Its moonwalker neurons (MDN) fire: in real flies they reverse the legs and it backs away.')
+        elif w.motor == 'fwd':
+            out.append('DNp09 fires: in real flies this descending neuron starts forward walking.')
+        if w.turning:
+            out.append(f'Its {w.turning} DNa02 fires harder than the other: real flies turn toward the stronger side.')
+        if 'sugar' in tastes and w.hunger < 0.3:
+            out.append(f'It is full (hunger {100 * w.hunger:.0f}%): a sated fly\'s sugar neurons barely answer.')
+        elif w.hunger > 0.9:
+            out.append('It is starving: hunger makes its sugar neurons more sensitive and bitter ones less.')
         if tastes == ['water']:
             out.append('Water reaches its taste neurons but nothing answers: this model has no thirst.')
         if len(out) == 1:
@@ -280,6 +373,27 @@ def self_check():
     for _ in range(30):
         st = s.step()
     assert st['eat'] < 20 and not st['eating'], ('silenced MN9 still eats', st['eat'])
+    s.command({'cmd': 'stim', 'name': 'mn9', 'mode': 'silenced'})     # back to normal
+    s.command({'cmd': 'scene', 'name': 'roam'})
+    s.command({'cmd': 'stim', 'name': 'mdn', 'mode': 'on'})
+    for _ in range(10):
+        st = s.step()
+    assert 'moonwalk' in s.done, ('moonwalk', st['cmds'])
+    s.command({'cmd': 'stim', 'name': 'mdn', 'mode': 'on'})
+    s.command({'cmd': 'stim', 'name': 'dna02_l', 'mode': 'on'})
+    for _ in range(40):
+        st = s.step()
+    assert 'circle' in s.done, ('circle', st['cmds'], s.world.turns)
+    s.command({'cmd': 'stim', 'name': 'dna02_l', 'mode': 'on'})
+    s.command({'cmd': 'scene', 'name': 'roam'})
+    s.world.hunger = 0.05                                             # a full fly on sugar
+    s.command({'cmd': 'action', 'name': 'sugar'})
+    for _ in range(30):
+        st = s.step()
+    print('full fly on sugar: MN9', st['eat'], 'Hz, eating', st['eating'])
+    info = s.inspect(int(s.b.groups['MN9'][0]))
+    assert info['label'] == 'MN9' and info['in'], info
+    print('inspect MN9:', info['nt'], info['class'], 'inputs', info['in'][:3])
     print('log:', st['log'][:4])
     print('sim OK: missions', sorted(s.done), 'score', s.score, 'state keys', len(st))
 

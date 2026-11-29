@@ -56,6 +56,10 @@ FRUSTRATE_BLOCKED, FRUSTRATE_BUMP, CALM_EATING, CALM_DECAY = 0.012, 0.08, 0.03, 
 GIVE_UP_AT, GIVE_UP_FOR = 0.8, 80       # gives up at 80% and ignores food for 4 s
 ATTENTION_LOSS = 0.6                    # at 100% frustration its taste input is cut by 60%
 STIM_HZ = 150
+# hunger: starved flies' sugar neurons respond more and their bitter neurons less (Inagaki et al. 2012, 2014)
+HUNGER_START, HUNGER_RISE, HUNGER_PER_BITE = 0.7, 0.0004, 0.008     # per 50 ms; 0 -> 1 in about 2 minutes
+# descending command neurons that drive walking (Bidaye et al. 2014, 2020; Rayshubskiy et al. 2020)
+CMD_HZ, TURN_HZ, TURN_GAIN = 30, 15, 1 / 160     # MDN/DNp09 firing to walk; DNa02 left-right difference to steer
 HIST = 26
 SPEEDS = [('slow', 0.3), ('normal', 0.12), ('fast', 0.05)]   # seconds per walking step
 DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
@@ -66,6 +70,7 @@ class World:
 
     def __init__(self, w=52, h=24):
         self.w, self.h = w, h
+        self.hunger = HUNGER_START
         self.reset()
 
     def reset(self):
@@ -89,6 +94,10 @@ class World:
         self.escaped = 0
         self.eaten = 0
         self.probing = False
+        self.motor = None          # 'back' (MDN) or 'fwd' (DNp09) while a walking command neuron fires
+        self.turning = None        # 'left' / 'right' while one DNa02 outfires the other
+        self.turn_acc = 0.0
+        self.turns = 0             # 45-degree turns made by steering in a row
         self.doing = 'standing still'
 
     # ---- geometry
@@ -164,9 +173,10 @@ class World:
     def senses(self):
         rates = {}
         attention = 1 - ATTENTION_LOSS * self.frustration
+        gain = {'sugar': attention * (0.35 + 0.65 * self.hunger), 'bitter': 1.0 - 0.5 * self.hunger}
         for kind in self.contact():
             for t in FOOD[kind][0]:
-                rates[t] = STIM_HZ * (1.0 if kind == 'bitter' else attention)
+                rates[t] = STIM_HZ * gain.get(kind, attention)
         if self.touch:
             for t in TOUCH:
                 rates[t] = STIM_HZ
@@ -200,9 +210,12 @@ class World:
         return (1.0 if ('sugar' in tastes or 'salt' in tastes) else 0.0, 1.0 if 'bitter' in tastes else 0.0)
 
     # ---- decisions out
-    def react(self, eat_hz, run_hz, touch_hz=0.0, pain=0.0, values=None):
-        """What it does in this 50 ms, given what its brain just decided. Returns events."""
+    def react(self, eat_hz, run_hz, touch_hz=0.0, pain=0.0, values=None, cmd=None):
+        """What it does in this 50 ms, given what its brain just decided. Returns events.
+        cmd: walking command neurons, {'back': MDN Hz, 'fwd': DNp09 Hz, 'turn': DNa02 left - right Hz}."""
         events = []
+        cmd = cmd or {}
+        self.hunger = min(1.0, self.hunger + HUNGER_RISE)
         self.touch = max(0, self.touch - 1)
         self.escaped = max(0, self.escaped - 1)
         if self.shadow is not None:
@@ -220,6 +233,23 @@ class World:
             self.doing = 'jumping away (escape)'
             self.free_to_walk = True
             return events + ['escape']
+        turn = cmd.get('turn', 0.0)
+        self.turning = None if abs(turn) < TURN_HZ else ('left' if turn > 0 else 'right')
+        if self.turning:
+            self.turn_acc += turn * TURN_GAIN
+            if abs(self.turn_acc) >= 1:                  # the stronger DNa02 turns it toward its own side
+                self.heading = (self.heading + (-1 if self.turn_acc > 0 else 1)) % 8
+                self.turn_acc -= 1 if self.turn_acc > 0 else -1
+                self.turns += 1
+        else:
+            self.turn_acc, self.turns = 0.0, 0
+        self.motor = 'back' if cmd.get('back', 0) >= CMD_HZ else 'fwd' if cmd.get('fwd', 0) >= CMD_HZ else None
+        if self.motor:
+            self.eating = False
+            self.free_to_walk = True
+            self.doing = ('walking backward (moonwalker neurons, MDN)' if self.motor == 'back' else
+                          'walking forward (DNp09 command)')
+            return events + [self.motor]
         food_here = [p for p in [self.fly] + self.around() if p in self.items and self.items[p][0] != 'bitter']
         if self.gave_up:
             self.gave_up -= 1
@@ -244,6 +274,7 @@ class World:
                 self.heading = DIRS.index((p[0] - self.fly[0], p[1] - self.fly[1]))
             self.items[p][1] -= 1
             self.eaten += 1
+            self.hunger = max(0.0, self.hunger - HUNGER_PER_BITE)
             if self.items[p][1] <= 0:
                 del self.items[p]
                 events.append('finished')
@@ -282,6 +313,8 @@ class World:
             self.doing = 'walking away (gave up)'
         elif self.probing and not self.contact():
             self.doing = 'reaching out its proboscis at nothing (its brain says eat)'
+        elif self.turning:
+            self.doing = f'turning {self.turning} (DNa02 steering neuron)'
         elif self.doing not in ('walking',) and not self.contact():
             self.doing = 'walking'
         return events
@@ -313,6 +346,10 @@ class World:
 
     def step(self):
         """One walking step between brain updates. It stops on anything new so the brain can react."""
+        if self.motor and not self.escaped:          # a command neuron walks it, even if it was standing
+            dx, dy = DIRS[self.heading]
+            self.move(*((-dx, -dy) if self.motor == 'back' else (dx, dy)))
+            return True
         if not (self.walking and self.free_to_walk) or self.escaped:
             return False
         before = set(self.contact())

@@ -40,7 +40,9 @@ def serve(conn, sim, init):
             *lines, buf = buf.split(b'\n')
             for line in lines:
                 if line.strip():
-                    sim.command(json.loads(line))
+                    reply = sim.command(json.loads(line))
+                    if reply:
+                        send(conn, reply)
         if sim.paused:
             time.sleep(0.05)
             continue

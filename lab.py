@@ -88,6 +88,7 @@ class World:
         self.eating = False
         self.escaped = 0
         self.eaten = 0
+        self.probing = False
         self.doing = 'standing still'
 
     # ---- geometry
@@ -213,7 +214,8 @@ class World:
             if self.next_scare <= 0:
                 self.shadow = 0
                 self.next_scare = random.randint(30, 45)
-        if run_hz >= ESCAPE_HZ and self.shadow is not None:
+        self.probing = eat_hz >= FEED_HZ                 # the feeding command reaches its mouth
+        if run_hz >= ESCAPE_HZ:                          # the escape neuron fired: it jumps, threat or not
             self.jump()
             self.doing = 'jumping away (escape)'
             self.free_to_walk = True
@@ -278,6 +280,8 @@ class World:
                     return events + ['seek_smell' if v > 0 else 'avoid_smell']
         if self.gave_up:
             self.doing = 'walking away (gave up)'
+        elif self.probing and not self.contact():
+            self.doing = 'reaching out its proboscis at nothing (its brain says eat)'
         elif self.doing not in ('walking',) and not self.contact():
             self.doing = 'walking'
         return events

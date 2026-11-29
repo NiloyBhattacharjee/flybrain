@@ -44,6 +44,13 @@ class Atlas:
         return (x - x.min()) / span * 1000, (y - y.min()) / span * 1000, float((x.max() - x.min()) / (y.max() - y.min()))
 
 
+def super_classes(ids):
+    """FlyWire super class of every neuron: optic, central, sensory, visual_projection, descending..."""
+    a = (pd.read_csv(ANN, sep='	', usecols=['root_id', 'super_class'], dtype={'root_id': 'int64'})
+         .drop_duplicates('root_id').set_index('root_id').reindex(ids))
+    return a.super_class.fillna('other').to_numpy()
+
+
 def positions3d(ids):
     """True 3D position of every neuron, centred, longest axis scaled to -1..1 (z voxels are 10x x/y)."""
     a = (pd.read_csv(ANN, sep='	', usecols=['root_id', 'pos_x', 'pos_y', 'pos_z'], dtype={'root_id': 'int64'})

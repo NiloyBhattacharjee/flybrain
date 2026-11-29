@@ -284,6 +284,26 @@ class FastBrain(Atlas):
 
     def forget(self):
         self.w = self.w0.copy()
+        for i in getattr(self, 'muted', {}):                          # silenced neurons stay silent
+            self.w[self.ptr[i]:self.ptr[i + 1]] = 0.0
+
+    def silence(self, types, on=True):
+        """Optogenetic silencing: these neurons can't fire and their output synapses carry nothing."""
+        if self.w is self.w0:
+            self.w = self.w0.copy()
+        if not hasattr(self, 'muted'):
+            self.muted = {}
+        for t in types:
+            for i in self.groups[t]:
+                sl = slice(self.ptr[i], self.ptr[i + 1])
+                if on and i not in self.muted:
+                    self.muted[i] = (self.w[sl].copy(), self.rfc[i])
+                    self.w[sl] = 0.0
+                    self.rfc[i] = 10 ** 12                     # held silent: it can't fire at all
+                    self.last[i] = self.step_n
+                elif not on and i in self.muted:
+                    self.w[sl], self.rfc[i] = self.muted.pop(i)
+                    self.last[i] = -10 ** 9
 
     def live_start(self, types):
         self.rest()

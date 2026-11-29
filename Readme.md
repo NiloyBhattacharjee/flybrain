@@ -144,3 +144,13 @@ Right-drag turns the camera, wheel zooms, F toggles following the fly, arrows mo
 **Lazy updating** (fastbrain): a neuron is stepped only while it could still reach threshold; otherwise
 it sleeps and is fast-forwarded with the exact solution when input arrives. Same results as before
 (identical spike counts), 50-100x faster than Brian2 on everyday stimuli; the game runs in real time.
+
+**Brain mode** (B): the brain fills the screen as a ghost of 138,639 points tinted by real region (optic
+lobes, central brain, sensory, visual projection, descending...); firing neurons glow in their circuit's
+colour and fade. Right-drag turns it, wheel zooms, a live camera on the fly sits in the corner.
+**Optogenetics** (Brain mode, left): switch real neuron groups on or silence them: taste, smell, touch and
+looming senses, reward/punishment dopamine (delivered as the learning signal), the feeding motor neuron
+MN9 and the escape neuron (giant fiber). Silenced neurons cannot fire and their outputs carry nothing.
+The brain's own commands now act directly: an active escape neuron makes the fly jump with no threat, an
+active feeding command makes it reach out its proboscis even with no food. A brain-events feed logs
+what happens. New missions: Remote control, Phantom taste, Implant a memory.

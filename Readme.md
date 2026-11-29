@@ -1,165 +1,156 @@
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/philshiu/Drosophila_brain_model/blob/main/example.ipynb)
+<div align="center">
 
-# Model for the _Drosophila_ brain
-Activate and silence neurons in a computational model based on the
-fruit fly connectome
+# Fly Brain Lab
 
-# Paper
-This repository accompanies the paper 
-[A leaky integrate-and-fire computational model based on the connectome of the entire adult Drosophila brain reveals insights into sensorimotor processing](https://www.biorxiv.org/content/10.1101/2023.05.02.539144v1).
-It includes all code necessary to reproduce the data presented there.
-[figures.ipynb](figures.ipynb) contains the code used to perform the calculations.
-However, the raw output of the model is several GB and therefore not posted on github.
-Instead, it can be found in this [online archive](https://doi.org/10.17617/3.CZODIW).
+**A real fruit fly brain, running live, that you can poke, starve, lesion and train.**
 
+138,639 neurons and ~15 million synapses, wired exactly as in the FlyWire connectome of an adult
+*Drosophila*, simulated spike by spike in real time and connected to a fly you can watch in 3D.
 
-# Usage
-With this computational model,
-one can manipulate the neural activity of a set of _Drosophila_ neurons, which can be addressed via their [Flywire](https://flywire.ai/) ID.
-The output of the model is the spike times and rates of all affected neurons.
+![Brain mode: the whole brain at real neuron positions, with the neuron inspector open](docs/brain-mode.png)
 
-Two types of manipulations are currently implemented:
-- *Activation*:
-Neurons can be activated at a fixed frequency to model optogenetic activation.
-This triggers Poisson spiking in the target neurons. 
-Two sets of neurons with distinct frequencies can be defined.
-- *Silencing*:
-In addition to activation, a different set of neurons can be silenced to model optogenetic silencing.
-This sets all synaptic connections to and from those neurons to zero.
+</div>
 
-See [example.ipynb](example.ipynb) for a tutorial and a more detailed explanation
-The actual model resides in [model.py](model.py).
-Some helper functions are provided by [utils.py](utils.py).
+---
 
-# Installation
-The Drosophila brain model can be run on Mac, Windows or Unix, and installation should take 10 minutes.
-## Quick Start
-To begin using the model without a local install, click on the _Open In Colab_ badge at the top of this README. Note that simulations can take substantially longer to run on Google Colab than on a local installation, depending on the number of CPU cores you have access to.
-## via conda
-Install in a [Anaconda](https://www.anaconda.com/) environment:
+## What you can do
+
+| | |
+|---|---|
+| **Watch it think** | Every neuron sits at its real position, tinted by brain region. Firing cells glow in their circuit's colour and fade, like calcium imaging. |
+| **Feed it, scare it, frustrate it** | Sugar, salt, water, bitter poison, swooping shadows, a covered mouth, glass in front of food, rocks, heat lamps and cold spots. |
+| **Optogenetics** | Switch real neuron groups on or silence them: taste, smell, touch, hearing, wind, light, temperature, dopamine, and the command neurons for eating, escaping, walking backward, walking forward and steering. |
+| **Inspect any neuron** | Click a cell to see its type, region, transmitter, firing rate and strongest inputs and outputs, then silence that single neuron. |
+| **Teach it** | Pair smells with reward or punishment. Its mushroom body learns, and it will steer toward or away from that smell later. |
+| **Feelings, carefully** | Pleasure and pain meters read out neurons that fire only for good or only for bad stimuli. Hunger changes how its taste neurons respond. |
+| **Missions** | A checklist of experiments to try, from "Feed the fly" to "Implant a memory" and "Puppet steering". |
+
+<div align="center">
+
+![The 3D arena: the fly eating sugar between a heat lamp and a cold spot](docs/arena.png)
+
+</div>
+
+## Quick start (Windows)
+
+```bash
+py -3.11 -m venv .venv
+.venv\Scripts\python -m pip install brian2 "numpy<2.3" pandas pyarrow joblib rich textual numba
+winget install GodotEngine.GodotEngine          # once, for the 3D game
+
+.venv\Scripts\python play3d.py                  # the 3D game (starts the brain server for you)
+.venv\Scripts\python fly.py                     # the terminal version of the lab
+```
+
+Loading the connectome takes about a minute. Brian2 2.9 breaks with NumPy 2.4, hence the pin.
+
+### Controls (3D game)
+
+| Key / mouse | Action |
+|---|---|
+| **B** | Brain mode: big brain, stimulation panel, neuron inspector |
+| Right-drag | Turn the camera (or the brain, in Brain mode) |
+| Wheel | Zoom |
+| Left-click | Place the selected tool on the floor, or inspect a neuron in Brain mode |
+| **C** | Free camera (WASD to fly around) |
+| **F** | Follow the fly on / off |
+| Arrows | Move the fly by hand |
+
+## How it works
+
+```
+ FlyWire v783 connectome ──> fastbrain.py ──> sim.py ──> server.py ══ TCP/JSON ══> godot/main.gd
+ (who connects to whom)      LIF neurons      world,      50 ms of brain          3D arena, fly,
+                              in numba         feelings,   time per message         brain, UI
+                                               missions
+```
+
+- **The neuron model** is the leaky integrate-and-fire model of
+  [Shiu et al. 2024](https://www.nature.com/articles/s41586-024-07763-9): every neuron, every synapse,
+  0.1 ms time steps, 1.8 ms synaptic delay, Poisson input for stimulated cells.
+- **`fastbrain.py`** reproduces the Brian2 reference model spike for spike, but only steps neurons that
+  could still reach threshold. Quiet neurons sleep and are fast-forwarded exactly when input arrives.
+  That makes it 50-100x faster than Brian2 for everyday stimuli, fast enough for real time.
+  `python fastbrain.py` checks it against Brian2.
+- **The body is simple on purpose.** The connectome is the brain only, so walking, eating and jumping
+  are triggered by the brain's real command neurons: MN9 (eat), the giant fiber DNp01 (escape), MDN
+  (backward), DNp09 (forward) and DNa02 (steer).
+
+## The science, and its limits
+
+What comes straight from the wiring:
+sugar driving the feeding neuron, bitter vetoing it, looming shadows driving escape, the spread of
+activity after any stimulus, and every partner list in the inspector.
+
+What is added on top, and labelled as such in the game:
+
+- **Smell fix.** 54 antennal-lobe neurons with low-confidence transmitter predictions are treated as
+  inhibitory. Without that, any odor floods the brain; with it, 3-6% of Kenyon cells respond, as in a
+  real fly.
+- **Learning.** Dopamine-gated depression at Kenyon cell to output neuron synapses. The teaching signal is
+  delivered directly, because taste barely reaches the dopamine cells in this model. Memories fade
+  over time, and meeting a smell with nothing following weakens the memory (extinction).
+- **Hunger.** Starved flies' sugar neurons respond more and their bitter neurons less
+  (Inagaki et al. 2012, 2014). Modelled as input gain.
+- **Pleasure and pain.** We can't ask a fly what it feels. The meters show neurons that fire only for
+  good tastes, or only for bitter or a looming threat.
+- **Frustration.** Not in the wiring at all; a game layer that builds when the brain says eat but
+  the mouth is covered.
+
+Known gaps: there is no ventral nerve cord and no body feedback, so most senses (heat, wind, most
+smells) reach the brain's descending neurons only weakly and cannot move the legs on their own.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `play3d.py` | Launches the brain server and the Godot game |
+| `server.py`, `sim.py` | The game's brain server and simulation (world, brain, missions) |
+| `godot/main.gd` | The 3D game, built entirely in code |
+| `fastbrain.py` | The fast spiking brain |
+| `brain.py` | Neuron atlas (types, sides, regions, positions) and the Brian2 reference model |
+| `lab.py` | World rules: food, threats, walking, frustration, hunger (`python lab.py` tests them) |
+| `fly.py`, `brainproc.py`, `brainmap.py` | The terminal version of the lab |
+| `valence.py` | Builds the pleasure and pain neuron groups |
+| `model.py`, `example.ipynb`, `figures.ipynb` | The original model and paper notebooks |
+
+## Built on
+
+This is a fork of [philshiu/Drosophila_brain_model](https://github.com/philshiu/Drosophila_brain_model),
+which accompanies *A Drosophila computational brain model reveals sensorimotor processing*
+(Shiu et al., Nature 2024; [bioRxiv preprint](https://www.biorxiv.org/content/10.1101/2023.05.02.539144v1)).
+The original code, notebooks and instructions for reproducing the paper (including the Colab notebook
+and the conda environment) are unchanged in this repository. The connectome is from
+[FlyWire](https://flywire.ai/) (Dorkenwald et al. 2024; Schlegel et al. 2024).
+
+<details>
+<summary>Original model usage (from the paper repository)</summary>
+
+With the original model you can activate or silence any set of neurons by FlyWire ID and get spike
+times and rates back:
+
+- *Activation*: neurons fire Poisson spikes at a fixed rate, modelling optogenetic activation.
+- *Silencing*: all synapses to and from those neurons are set to zero.
+
+See [example.ipynb](example.ipynb) for a tutorial ([open in Colab](https://colab.research.google.com/github/philshiu/Drosophila_brain_model/blob/main/example.ipynb)),
+[model.py](model.py) for the model and [figures.ipynb](figures.ipynb) for the paper's figures. The raw
+paper output is in this [online archive](https://doi.org/10.17617/3.CZODIW).
+
 ```bash
 conda env create -f environment.yml
 ```
-Run using jupyter notebooks as shown in [example.ipynb](example.ipynb) and [figures.ipynb](figures.ipynb).
 
-Note that this may install *Brian 2* with limited performance (see below).
+The paper used FlyWire version 630. For public version 783, change the config:
 
-## Brian 2 performance
-The model is written in python built using the *Brian 2* simulator.
-See the official [Brian 2 documentation](https://brian2.readthedocs.io/en/stable/introduction/install.html) for detailed installation instructions for you system.
-Specifically, follow the instructions for [C++ code generation](https://brian2.readthedocs.io/en/stable/introduction/install.html#requirements-for-c-code-generation) to install *Brian 2* with increased performance.
-
-## dependencies
-See [environment_full.yml](environment_full.yml) for specific package versions used in the original work.
-## Version 783
-The code is currently set up for the Flywire version 630, which the paper used. To use public version 783, change the config dictionary:
 ```python
 config = {
-    'path_res'  : './results/new',                 # directory to store results
-    'path_comp' : './Completeness_783.csv',        # csv of the complete list of Flywire neurons
-    'path_con'  : './Connectivity_783.parquet',    # connectivity data
-    'n_proc'    : -1,                              # number of CPU cores (-1: use all)
+    'path_res'  : './results/new',
+    'path_comp' : './Completeness_783.csv',
+    'path_con'  : './Connectivity_783.parquet',
+    'n_proc'    : -1,
 }
-
-# Live terminal monitor (this fork)
 ```
-py -3.11 -m venv .venv
-.venv\Scripts\python -m pip install brian2 "numpy<2.3" pandas pyarrow joblib rich textual numba
-.venv\Scripts\python monitor.py            # live: [s] sugar on/off, [+/-] rate, [q] quit
-.venv\Scripts\python monitor.py --check    # headless: fails unless MN9 fires on sugar
-.venv\Scripts\python run_sugar.py 3 3      # original batch experiment: 3 trials, 3 cores
-```
-Brian2 2.9 crashes with NumPy 2.4, hence the pin. Loading the connectome takes 1-2 minutes.
 
-# Fly Brain Lab
-```
-.venv\Scripts\python fly.py        # the app
-.venv\Scripts\python lab.py        # tests the world rules (no brain needed)
-.venv\Scripts\python valence.py    # rebuilds the pleasure/pain neuron groups (data/valence.npz)
-```
-The fly walks around on its own (a simple built-in walking pattern: the model is the brain only,
-with no leg circuitry), and its real brain decides when to override it:
-**EAT** (MN9 fires while food touches it: it stops and eats), **RUN** (giant fiber DNp01: it jumps
-away), **PAIN** (its pain circuits light up on bitter: it turns away), **TOUCH** (head-bristle
-neurons fire after a bump: it backs off).
+For faster Brian2, follow its [C++ code generation instructions](https://brian2.readthedocs.io/en/stable/introduction/install.html#requirements-for-c-code-generation).
 
-Give it sugar, salt, water or bitter poison, scare it once or keep scaring it, cover its mouth,
-put glass in front of its food, draw rocks/glass/food on the floor, or pick a scene (obstacle
-course, pain zone, constant threat, glass maze, mixed buffet).
-
-**Fast brain** (fastbrain.py): the same model as the Brian2 one (same equations, wiring, time step,
-delays, refractory rule and Poisson drive) but only neurons away from rest are simulated, in a
-numba-compiled loop: ~30x faster than Brian2 for everyday stimuli, so the Lab runs in real time.
-`python fastbrain.py` checks it against Brian2 on seven stimuli. (Brian2 ignores synaptic input that
-arrives while a neuron is refractory; the fast brain does the same.)
-
-The brain runs in its own process (brainproc.py) so the window and the fly's walking never wait
-on it; the fly walks between brain updates (Speed button: slow / normal / fast) and pauses whenever
-it touches something new or bumps into something, so its brain gets to react.
-
-**Smell** (fastbrain `fix_smell=True`, used by the Lab): with the published signs any odor input
-floods the antennal lobe (~8,400 neurons, 65% of Kenyon cells). The cause is 54 antennal-lobe local
-neurons whose low-confidence transmitter prediction is serotonin/dopamine/octopamine, which the
-model counts as excitatory; most of these cells are GABAergic. Re-signing them as inhibitory gives
-odor-specific responses (3-6% of Kenyon cells active, like a real fly) and also removes the
-low-salt runaway, while sugar->feeding, the bitter veto and looming->escape are unchanged.
-
-**Learning** (fastbrain `enable_learning`): dopamine-gated depression of Kenyon cell -> mushroom body
-output neuron synapses, compartment by compartment. Output neurons wired mainly to punishment
-dopamine cells (PPL1) count as approach-promoting, those wired mainly to reward cells (PAM) as
-avoidance-promoting (from the connectome). In the Lab, sugar smells fruity and poison smells musty;
-tasting sugar/bitter delivers the reward/punishment teaching signal (in real flies taste drives these
-dopamine cells; in this model that path is too weak, so it is delivered directly). After one encounter
-the fly turns away from the musty smell before touching the poison. Memories fade slowly; "Forget
-everything it learned" wipes them. Try the "Learning test" scene twice.
-
-**Fatigue** (fastbrain `fatigue_mv`): optional spike-frequency adaptation. Tested as a fix for the
-smell runaway; it is not one (it weakens feeding and escape first), so the Lab leaves it off.
-
-**Frustration** (an added layer; the wiring itself has no frustration): it builds while the brain
-commands EAT but the mouth is covered, and with every bump into an obstacle. A frustrated fly is
-restless (turns more), pays less attention to taste (its taste input is turned down by up to 60%,
-so you can watch the brain's EAT command fade), and at 80% it gives up and walks away for a while.
-It cools down when the fly eats or nothing bothers it. Try the "Frustration test" scene.
-
-**Pleasure / pain**: we can't ask a fly what it feels. valence.py finds the neurons that fire only
-for good tastes (420) and only for bitter (78) or a looming threat (820); the meters show how lit
-those are. The dopamine reward/punishment cells (PAM/PPL1) aren't used: in this model taste only
-reaches them when the whole brain floods. Smell and heat are left out for the same reason.
-
-The earlier puzzle game is kept at git tag `puzzle-version`.
-
-# Fly Brain Lab 3D (Godot game)
-```
-winget install GodotEngine.GodotEngine      # once
-.venv\Scripts\python play3d.py              # starts the brain server, then the game
-```
-`server.py` runs the fly's world and its real brain (sim.py = lab.World + fastbrain + feelings +
-learning + missions) and streams state over 127.0.0.1:47800, one JSON line per 50 ms of brain time.
-`godot/main.gd` draws it: a 3D arena, an animated fly (tripod gait, fluttering wings, proboscis, escape
-hop), food, poison, glass, rocks, smell clouds, a swooping shadow, meters, a Missions checklist with
-points and confetti, and a 3D brain of all 138,639 neurons at their real positions lighting up live.
-Right-drag turns the camera, wheel zooms, F toggles following the fly, arrows move it.
-
-**Lazy updating** (fastbrain): a neuron is stepped only while it could still reach threshold; otherwise
-it sleeps and is fast-forwarded with the exact solution when input arrives. Same results as before
-(identical spike counts), 50-100x faster than Brian2 on everyday stimuli; the game runs in real time.
-
-**Brain mode** (B): the brain fills the screen as a ghost of 138,639 points tinted by real region (optic
-lobes, central brain, sensory, visual projection, descending...); firing neurons glow in their circuit's
-colour and fade. Right-drag turns it, wheel zooms, a live camera on the fly sits in the corner.
-**Optogenetics** (Brain mode, left): switch real neuron groups on or silence them: taste, smell, touch and
-looming senses, reward/punishment dopamine (delivered as the learning signal), the feeding motor neuron
-MN9 and the escape neuron (giant fiber). Silenced neurons cannot fire and their outputs carry nothing.
-The brain's own commands now act directly: an active escape neuron makes the fly jump with no threat, an
-active feeding command makes it reach out its proboscis even with no food. A brain-events feed logs
-what happens. New missions: Remote control, Phantom taste, Implant a memory.
-
-**More of the brain**: stimulate heat, cold, moist and dry air sensors, hearing and wind/gravity (Johnston
-organ), photoreceptors, and CO2, geosmin, cVA and acid smell receptors. Walking command neurons drive the
-fly: MDN walks it backward, DNp09 forward, the left or right DNa02 steers. Hunger rises over time and falls
-as it eats; a starved fly's sugar neurons respond more and its bitter ones less (Inagaki 2012, 2014).
-"Commands to its body" shows the descending neurons live. Click any neuron in Brain mode to see its type,
-region, chemical, firing rate and strongest partners, and silence that one cell. Place heat lamps and cold
-spots on the floor: the antenna facing them feels it more. Limits: few natural senses reach the walking
-commands (no ventral nerve cord, no body feedback), and temperature is sensed but does not move the legs.
+</details>

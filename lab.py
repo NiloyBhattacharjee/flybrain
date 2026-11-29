@@ -32,13 +32,13 @@ from brainmap import BrainMap, VOID, AMBER, BONE, DIM, BLOOD, PINK, RED
 BITTER = ['LB1a', 'LB1b', 'LB1c', 'LB1d']
 TOUCH = ['BM_Ant', 'BM_Fr', 'BM_FrOr', 'BM_Hau']
 SENSOR_TYPES = ['LB3c', 'LB3d', 'LB3a', 'LPLC2'] + BITTER + TOUCH
-CYAN, BLUE = '#7fd4e8', '#5fa8ff'
-FOOD_COLOUR = {'sugar': AMBER, 'salt': '#f2f2f2', 'bitter': RED, 'water': BLUE}
+CYAN, BLUE = '#2aa9c9', '#4a8fe8'
+FOOD_COLOUR = {'sugar': AMBER, 'salt': '#a49db3', 'bitter': RED, 'water': BLUE}
 FOOD = {  # kind -> (taste neuron types, icon, floor colour)
-    'sugar': (['LB3c'], '▓▓', '#3a2a10'),
-    'salt': (['LB3d'], '▓▓', '#2e2e2e'),
-    'bitter': (BITTER, '▓▓', '#3a1212'),
-    'water': (['LB3a'], '≈≈', '#10243a'),
+    'sugar': (['LB3c'], '▓▓', '#ffe7c9'),
+    'salt': (['LB3d'], '▓▓', '#eeebf2'),
+    'bitter': (BITTER, '▓▓', '#ffdde3'),
+    'water': (['LB3a'], '≈≈', '#dcebff'),
 }
 CHUNK_MS = 50
 FEED_HZ, ESCAPE_HZ, TOUCH_HZ, PAIN_AVOID = 20, 60, 30, 0.25
@@ -307,30 +307,30 @@ class Arena(Widget):
         for y in range(w.h):
             out.append(' ' * ox)
             for x in range(w.w):
-                bg = '#16130f' if (x + y) % 2 else '#1a1612'
+                bg = '#f5f0fc' if (x + y) % 2 else '#efe8f9'
                 if w.shadow is not None:
                     d = ((x - fx) ** 2 + ((y - fy) * 2) ** 2) ** 0.5
                     r = 2 + 14 * loom
                     if d <= r:
-                        bg = '#2c2050' if d < r * 0.5 else '#221a3d'
+                        bg = '#cbbef2' if d < r * 0.5 else '#e0d7f7'
                 p = (x, y)
                 if p == w.fly:
                     if w.escaped:
                         out.append('**', f'bold {VOID} on {bg}')
                     else:
-                        glow = ('#5a3a0a' if w.eating else '#4a1030' if self.mood > 0.25 else
-                                '#5a1010' if self.mood < -0.25 else '#3a3a3a' if w.mouth_blocked else bg)
+                        glow = ('#ffdcae' if w.eating else '#ffd2e7' if self.mood > 0.25 else
+                                '#ffc9d1' if self.mood < -0.25 else '#ddd7e4' if w.mouth_blocked else bg)
                         out.append('Ж ', f'bold {BONE} on {glow}')
                 elif p in w.rocks:
-                    out.append('██', '#6e6355')
+                    out.append('██', '#b4a5d4')
                 elif p in w.glass:
-                    out.append('▒▒', f'{CYAN} on #0f2a30')
+                    out.append('▒▒', f'{CYAN} on #d6f2f8')
                 elif p in w.items:
                     kind, amount = w.items[p]
                     icon, floor = FOOD[kind][1], FOOD[kind][2]
                     out.append(icon if amount > 6 else '░░', f'{FOOD_COLOUR[kind]} on {floor}')
                 elif p in trail:
-                    out.append('• ', f'{"#6b5a8f" if trail[p] > 8 else "#3d3352"} on {bg}')
+                    out.append('• ', f'{"#a898dc" if trail[p] > 8 else "#d6ccef"} on {bg}')
                 else:
                     out.append('  ', f'on {bg}')
             out.append('\n')
@@ -345,7 +345,7 @@ def spark(values, top):
 
 def gauge(frac, colour, width=18):
     n = int(round(min(1.0, max(0.0, frac)) * width))
-    return f'[{colour}]' + '▰' * n + f'[/][#3a332b]' + '▱' * (width - n) + '[/]'
+    return f'[{colour}]' + '▰' * n + f'[/][#e3dceb]' + '▱' * (width - n) + '[/]'
 
 
 ACTIONS = [  # (id, label, css class)
@@ -376,7 +376,7 @@ class LabScreen(Screen):
         Binding('left', 'move(-1,0)', show=False, priority=True), Binding('right', 'move(1,0)', show=False, priority=True),
         Binding('w', 'walk', 'Walk on/off'), Binding('space', 'pause', 'Pause'), Binding('ctrl+q', 'app.quit', 'Quit'),
     ]
-    SENSES = [('sugar', ['LB3c'], AMBER), ('bitter', BITTER, RED), ('salt', ['LB3d'], '#f2f2f2'),
+    SENSES = [('sugar', ['LB3c'], AMBER), ('bitter', BITTER, RED), ('salt', ['LB3d'], '#a49db3'),
               ('water', ['LB3a'], BLUE), ('touch', TOUCH, CYAN), ('shadow', ['LPLC2'], VOID)]
 
     def __init__(self, brain, map_xy):

@@ -338,23 +338,34 @@ class Arena(Widget):
             self.refresh()
 
     def sprite(self):
-        """The fly as one small cell: an arrow-shaped body pointing where it walks, plus a mark for
-        what it is doing. Returns {cell: (text, style, background or None)}."""
+        """The fly as three cells in a line along its heading: striped abdomen, body, head with red
+        eyes. Returns {cell: (markup, style, background or None)}; the abdomen and head only cover
+        free floor (the head sits on the food while it eats)."""
         w = self.world
-        arrow = '▶◢▼◣◀◤▲◥'[w.heading]
+        fx, fy = w.fly
+        dx, dy = DIRS[w.heading]
         mood = ('#7a3d00' if w.eating else '#6a0060' if self.mood > 0.25 else
-                '#70001e' if self.mood < -0.25 else '#3a4266' if w.mouth_blocked else None)
+                '#70001e' if self.mood < -0.25 else '#3a4266' if w.mouth_blocked else '#5a3a14')
+        parts = {}
+
+        def put(p, text, bg=None, over=False):
+            if 0 <= p[0] < w.w and 0 <= p[1] < w.h and (over or not (p in w.items or p in w.glass or p in w.rocks)):
+                parts[p] = (text, '', bg)
+
         if w.escaped:
-            return {w.fly: ('**', f'bold {PINK}', '#2a1a6a')}
+            put((fx, fy), f'[bold {PINK}]**[/]', '#2a1a6a', over=True)
+            return parts
+        flutter = w.shadow is not None and self.frame % 2
+        put((fx - dx, fy - dy), '[bold #ffd60a]▚▞[/]', '#5a3a00')                         # abdomen
+        put((fx, fy), f'[bold {"#9fdcff" if flutter else "#d08a3a"}]██[/]', mood, over=True)  # body + wings
         if w.eating:
-            mark, colour = ('◆' if self.frame % 2 else '◇'), AMBER
+            head, bg, over = f'[bold #ff3b3b]●[/][bold {AMBER}]{"◆" if self.frame % 2 else "◇"}[/]', '#7a3d00', True
         elif w.mouth_blocked:
-            mark, colour = '■', '#ff3b3b'
-        elif w.shadow is not None:
-            mark, colour = ('~' if self.frame % 2 else '≈'), '#9fdcff'
+            head, bg, over = '[bold #ff3b3b]●[/][bold #ffffff]■[/]', None, False
         else:
-            mark, colour = ('·' if w.steps % 2 else ' '), '#c8ccff'
-        return {w.fly: (f'[bold #ffb347]{arrow}[/][bold {colour}]{mark}[/]', '', mood)}
+            head, bg, over = '[bold #ff3b3b]●●[/]', None, False                            # big red eyes
+        put((fx + dx, fy + dy), head, bg, over)
+        return parts
 
     def render(self):
         w = self.world

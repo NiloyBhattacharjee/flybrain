@@ -126,7 +126,7 @@ class FlyApp(App):
     #memory {{ height: 5; }}
     #s_learn {{ background: #2ee86b; color: #001a08; }}
     #a_forget {{ background: #8a93c8; color: #0b1026; }}
-    #legend {{ height: 1; }}
+    #legend {{ height: 2; }}
     #map {{ border: heavy #9b5cff; background: #070b1c; }}
     Footer {{ background: #1a1250; }}
     FooterKey {{ background: #1a1250; color: {BONE}; }}

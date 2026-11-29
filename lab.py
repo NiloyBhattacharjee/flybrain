@@ -624,7 +624,7 @@ class LabScreen(Screen):
             with Vertical(id='right'):
                 yield Static('', id='signals')
                 yield Static('', id='memory')
-                yield Static(f'[{PINK}]■[/] pleasure [{RED}]■[/] pain [{AMBER}]■[/] senses [{GREEN}]■[/] memory [{YELLOW}]■[/] decisions', id='legend')
+                yield Static(f'[{PINK}]■[/] pleasure  [{RED}]■[/] pain  [{AMBER}]■[/] senses  [{GREEN}]■[/] memory  [{YELLOW}]■[/] decisions\n[#ff3b3b]■[/][#ffd60a]■[/][#2ee86b]■[/][#00e5ff]■[/][#3d8bff]■[/] other neurons, coloured by brain area', id='legend')
                 yield BrainMap(id='map')
         yield Footer()
 

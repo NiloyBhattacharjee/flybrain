@@ -15,9 +15,11 @@ PINK, RED = '#ff3df2', '#ff2e63'
 GREEN, CYAN, BLUE, YELLOW, ORANGE = '#2ee86b', '#00e5ff', '#3d8bff', '#ffd60a', '#ff8c1a'
 RAINBOW = ['#ff3b3b', ORANGE, YELLOW, GREEN, CYAN, BLUE, '#9b5cff', PINK]
 # brain tissue tinted in rainbow bands from left to right: (faint, mid, dense) per band
-TISSUE = [('#3a1020', '#5a1830', '#802040'), ('#3a2410', '#5a3818', '#804e20'), ('#383010', '#585018', '#7a6e20'),
-          ('#103a20', '#185a30', '#208040'), ('#103a40', '#185a60', '#208088'), ('#101e48', '#182e70', '#20409a'),
-          ('#24104a', '#381870', '#50209a')]
+TISSUE = [('#5a1428', '#8a2040', '#c02c58'), ('#5a3414', '#8a5020', '#c0702c'), ('#545018', '#847c20', '#b8aa2c'),
+          ('#145a2c', '#208a44', '#2cc05e'), ('#145a64', '#208a96', '#2cc0d0'), ('#182c70', '#2444a8', '#3060e0'),
+          ('#381870', '#5424a8', '#7430e0')]
+# firing neurons that belong to no special circuit glow in the bright colour of their brain area
+AREA = ['#ff3b3b', ORANGE, YELLOW, GREEN, CYAN, BLUE, '#b07cff']
 STYLE = {1: '#1c2550', 2: '#2a3670', 3: '#3c4a90', 4: '#6b5cff', 5: 'bold #ffffff', 6: f'bold {AMBER}',
          7: f'bold {VOID}', 8: VOID, 9: f'{BONE}', 10: f'bold {PINK}', 11: f'bold {RED}', 12: f'bold {YELLOW}', 13: f'bold {GREEN}'}
 # 1-3 brain tissue by density · 4 bound · 5 firing · 6 senses · 7 goal neuron · 8 ripple · 9 traced
@@ -142,7 +144,12 @@ class BrainMap(Widget):
                 else:
                     k = int(code2[r, c])
                     ch = chars[r, c]
-                    st = TISSUE[c * len(TISSUE) // w][k - 1] if 1 <= k <= 3 else STYLE.get(k)
+                    if 1 <= k <= 3:
+                        st = TISSUE[c * len(TISSUE) // w][k - 1]
+                    elif k == 5:
+                        st = f'bold {AREA[c * len(AREA) // w]}'
+                    else:
+                        st = STYLE.get(k)
                 if st != run_style and run:
                     out.append(''.join(run), run_style)
                     run = []

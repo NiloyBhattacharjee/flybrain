@@ -27,18 +27,18 @@ from textual.widget import Widget
 from textual.widgets import Button, Footer, Static
 
 import valence
-from brainmap import BrainMap, VOID, AMBER, BONE, DIM, BLOOD, PINK, RED
+from brainmap import BrainMap, VOID, AMBER, BONE, DIM, BLOOD, PINK, RED, GREEN, YELLOW, RAINBOW
 
 BITTER = ['LB1a', 'LB1b', 'LB1c', 'LB1d']
 TOUCH = ['BM_Ant', 'BM_Fr', 'BM_FrOr', 'BM_Hau']
 SENSOR_TYPES = ['LB3c', 'LB3d', 'LB3a', 'LPLC2'] + BITTER + TOUCH
-CYAN, BLUE = '#2aa9c9', '#4a8fe8'
-FOOD_COLOUR = {'sugar': AMBER, 'salt': '#a49db3', 'bitter': RED, 'water': BLUE}
+CYAN, BLUE = '#00e5ff', '#3d8bff'
+FOOD_COLOUR = {'sugar': AMBER, 'salt': '#ffd60a', 'bitter': RED, 'water': BLUE}
 FOOD = {  # kind -> (taste neuron types, icon, floor colour)
-    'sugar': (['LB3c'], '▓▓', '#ffe7c9'),
-    'salt': (['LB3d'], '▓▓', '#eeebf2'),
-    'bitter': (BITTER, '▓▓', '#ffdde3'),
-    'water': (['LB3a'], '≈≈', '#dcebff'),
+    'sugar': (['LB3c'], '▓▓', '#4a2600'),
+    'salt': (['LB3d'], '▓▓', '#3a3300'),
+    'bitter': (BITTER, '▓▓', '#4a0018'),
+    'water': (['LB3a'], '≈≈', '#002a5a'),
 }
 CHUNK_MS = 50
 FEED_HZ, ESCAPE_HZ, TOUCH_HZ, PAIN_AVOID = 20, 60, 30, 0.25
@@ -307,30 +307,30 @@ class Arena(Widget):
         for y in range(w.h):
             out.append(' ' * ox)
             for x in range(w.w):
-                bg = '#f5f0fc' if (x + y) % 2 else '#efe8f9'
+                bg = '#101a3a' if (x + y) % 2 else '#0c1430'
                 if w.shadow is not None:
                     d = ((x - fx) ** 2 + ((y - fy) * 2) ** 2) ** 0.5
                     r = 2 + 14 * loom
                     if d <= r:
-                        bg = '#cbbef2' if d < r * 0.5 else '#e0d7f7'
+                        bg = '#3f24a0' if d < r * 0.5 else '#2a1a6a'
                 p = (x, y)
                 if p == w.fly:
                     if w.escaped:
                         out.append('**', f'bold {VOID} on {bg}')
                     else:
-                        glow = ('#ffdcae' if w.eating else '#ffd2e7' if self.mood > 0.25 else
-                                '#ffc9d1' if self.mood < -0.25 else '#ddd7e4' if w.mouth_blocked else bg)
+                        glow = ('#7a3d00' if w.eating else '#6a0060' if self.mood > 0.25 else
+                                '#70001e' if self.mood < -0.25 else '#3a4266' if w.mouth_blocked else bg)
                         out.append('Ж ', f'bold {BONE} on {glow}')
                 elif p in w.rocks:
-                    out.append('██', '#b4a5d4')
+                    out.append('██', '#8a93c8 on #2a3060')
                 elif p in w.glass:
-                    out.append('▒▒', f'{CYAN} on #d6f2f8')
+                    out.append('▒▒', f'{CYAN} on #003a4a')
                 elif p in w.items:
                     kind, amount = w.items[p]
                     icon, floor = FOOD[kind][1], FOOD[kind][2]
                     out.append(icon if amount > 6 else '░░', f'{FOOD_COLOUR[kind]} on {floor}')
                 elif p in trail:
-                    out.append('• ', f'{"#a898dc" if trail[p] > 8 else "#d6ccef"} on {bg}')
+                    out.append('• ', f'bold {RAINBOW[trail[p] % len(RAINBOW)]} on {bg}')
                 else:
                     out.append('  ', f'on {bg}')
             out.append('\n')
@@ -345,7 +345,7 @@ def spark(values, top):
 
 def gauge(frac, colour, width=18):
     n = int(round(min(1.0, max(0.0, frac)) * width))
-    return f'[{colour}]' + '▰' * n + f'[/][#e3dceb]' + '▱' * (width - n) + '[/]'
+    return f'[{colour}]' + '▰' * n + f'[/][#2a3366]' + '▱' * (width - n) + '[/]'
 
 
 ACTIONS = [  # (id, label, css class)
@@ -355,6 +355,7 @@ ACTIONS = [  # (id, label, css class)
     ('mouth', 'Cover its mouth', 'ctl'), ('glass', 'Glass in front of food', 'ctl'),
     ('take', 'Take the food away', 'ctl'),
 ]
+TITLE = '[b #ff3b3b]F[/][b #ff8c1a]L[/][b #ffd60a]Y[/] [b #00e5ff]B[/][b #3d8bff]R[/][b #9b5cff]A[/][b #ff3df2]I[/][b #ff3b3b]N[/] [b #ffd60a]L[/][b #2ee86b]A[/][b #00e5ff]B[/]'
 SCENES = [
     ('roam', 'Free roam'), ('obstacles', 'Obstacle course'), ('pain', 'Pain zone'),
     ('threat', 'Constant threat'), ('maze', 'Glass maze'), ('feast', 'Mixed buffet'),
@@ -376,7 +377,7 @@ class LabScreen(Screen):
         Binding('left', 'move(-1,0)', show=False, priority=True), Binding('right', 'move(1,0)', show=False, priority=True),
         Binding('w', 'walk', 'Walk on/off'), Binding('space', 'pause', 'Pause'), Binding('ctrl+q', 'app.quit', 'Quit'),
     ]
-    SENSES = [('sugar', ['LB3c'], AMBER), ('bitter', BITTER, RED), ('salt', ['LB3d'], '#a49db3'),
+    SENSES = [('sugar', ['LB3c'], AMBER), ('bitter', BITTER, RED), ('salt', ['LB3d'], YELLOW),
               ('water', ['LB3a'], BLUE), ('touch', TOUCH, CYAN), ('shadow', ['LPLC2'], VOID)]
 
     def __init__(self, brain, map_xy):
@@ -395,7 +396,7 @@ class LabScreen(Screen):
 
     def compose(self) -> ComposeResult:
         with Horizontal(id='top'):
-            yield Static(f'[b {VOID}]FLY BRAIN LAB[/]  [{DIM}]a real fruit fly brain · 138,639 neurons wired as in a real fly[/]', id='brand')
+            yield Static(TITLE + f'  [{DIM}]a real fruit fly brain · 138,639 neurons wired as in a real fly[/]', id='brand')
             yield Static('', id='clock')
             yield Button('Pause', id='pause')
         with Horizontal(id='main'):
@@ -424,7 +425,7 @@ class LabScreen(Screen):
                 yield Static('', id='why')
             with Vertical(id='right'):
                 yield Static('', id='signals')
-                yield Static(f'[{PINK}]■[/] pleasure  [{RED}]■[/] pain  [{AMBER}]■[/] senses  [{VOID}]■[/] decisions  [{BONE}]■[/] other', id='legend')
+                yield Static(f'[{PINK}]■[/] pleasure  [{RED}]■[/] pain  [{AMBER}]■[/] senses  [{YELLOW}]■[/] decisions  [{BONE}]■[/] other', id='legend')
                 yield BrainMap(id='map')
         yield Footer()
 
@@ -525,7 +526,7 @@ class LabScreen(Screen):
         return '  '.join(lines)
 
     def draw_signals(self, firing):
-        rows = [f'[b {AMBER}]WHAT IT SENSES[/]']
+        rows = [f'[b #00e5ff]WHAT IT SENSES[/]']
         for name, _, colour in self.SENSES:
             h = self.hist[name]
             rows.append(f'  {name:9s}[{colour}]{spark(h, 200)}[/] {h[-1]:4.0f} Hz')
@@ -533,7 +534,7 @@ class LabScreen(Screen):
         for name, colour in (('pleasure', PINK), ('pain', RED)):
             h = self.hist[name]
             rows.append(f'  {name:9s}[{colour}]{spark(h, 100)}[/] {h[-1]:4.0f} %')
-        rows.append(f'[b {VOID}]WHAT IT DECIDES[/]')
+        rows.append(f'[b {YELLOW}]WHAT IT DECIDES[/]')
         for name, label, colour in (('eat', 'EAT', AMBER), ('run', 'RUN', BLOOD)):
             h = self.hist[name]
             rows.append(f'  {label:9s}[{colour}]{spark(h, 200)}[/] {h[-1]:4.0f} Hz')

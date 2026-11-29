@@ -64,7 +64,7 @@ config = {
 # Live terminal monitor (this fork)
 ```
 py -3.11 -m venv .venv
-.venv\Scripts\python -m pip install brian2 "numpy<2.3" pandas pyarrow joblib rich textual
+.venv\Scripts\python -m pip install brian2 "numpy<2.3" pandas pyarrow joblib rich textual numba
 .venv\Scripts\python monitor.py            # live: [s] sugar on/off, [+/-] rate, [q] quit
 .venv\Scripts\python monitor.py --check    # headless: fails unless MN9 fires on sugar
 .venv\Scripts\python run_sugar.py 3 3      # original batch experiment: 3 trials, 3 cores
@@ -86,6 +86,12 @@ neurons fire after a bump: it backs off).
 Give it sugar, salt, water or bitter poison, scare it once or keep scaring it, cover its mouth,
 put glass in front of its food, draw rocks/glass/food on the floor, or pick a scene (obstacle
 course, pain zone, constant threat, glass maze, mixed buffet).
+
+**Fast brain** (fastbrain.py): the same model as the Brian2 one (same equations, wiring, time step,
+delays, refractory rule and Poisson drive) but only neurons away from rest are simulated, in a
+numba-compiled loop: ~30x faster than Brian2 for everyday stimuli, so the Lab runs in real time.
+`python fastbrain.py` checks it against Brian2 on seven stimuli. (Brian2 ignores synaptic input that
+arrives while a neuron is refractory; the fast brain does the same.)
 
 The brain runs in its own process (brainproc.py) so the window and the fly's walking never wait
 on it; the fly walks between brain updates (Speed button: slow / normal / fast) and pauses whenever

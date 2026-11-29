@@ -11,10 +11,9 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 import numpy as np
-import pandas as pd
 
 import possession as G
-from brain import Brain, ANN
+from brain import Brain
 
 PORT = 8765
 PAGE = Path(__file__).parent / 'gui' / 'index.html'
@@ -24,13 +23,8 @@ INIT = None
 
 
 def positions():
-    """Front view of every neuron (x right, y down), scaled so the long side is 1000."""
-    a = (pd.read_csv(ANN, sep='\t', usecols=['root_id', 'pos_x', 'pos_y'], dtype={'root_id': 'int64'})
-         .drop_duplicates('root_id').set_index('root_id').reindex(brain.ids))
-    x, y = a.pos_x.fillna(a.pos_x.median()).to_numpy(), a.pos_y.fillna(a.pos_y.median()).to_numpy()
-    span = max(x.max() - x.min(), y.max() - y.min())
-    px, py = np.round((x - x.min()) / span * 1000), np.round((y - y.min()) / span * 1000)
-    return np.stack([px, py], 1).astype(int).ravel().tolist(), float((x.max() - x.min()) / (y.max() - y.min()))
+    x, y, aspect = brain.positions()
+    return np.stack([np.round(x), np.round(y)], 1).astype(int).ravel().tolist(), aspect
 
 
 def level_info(lv):

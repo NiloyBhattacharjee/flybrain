@@ -64,9 +64,16 @@ config = {
 # Live terminal monitor (this fork)
 ```
 py -3.11 -m venv .venv
-.venv\Scripts\python -m pip install brian2 "numpy<2.3" pandas pyarrow joblib rich
+.venv\Scripts\python -m pip install brian2 "numpy<2.3" pandas pyarrow joblib rich textual
 .venv\Scripts\python monitor.py            # live: [s] sugar on/off, [+/-] rate, [q] quit
 .venv\Scripts\python monitor.py --check    # headless: fails unless MN9 fires on sugar
 .venv\Scripts\python run_sugar.py 3 3      # original batch experiment: 3 trials, 3 cores
 ```
 Brian2 2.9 crashes with NumPy 2.4, hence the pin. Loading the connectome takes 1-2 minutes.
+
+# Possession (puzzle game on the real brain)
+```
+.venv\Scripts\python possession.py           # full-screen terminal game, optional level number
+.venv\Scripts\python possession.py --check   # every level solvable, none won by doing nothing
+```
+Keys: F5 whisper · w/b/t on a highlighted row = wake/bind/trace · click a row to trace · F2 hint.

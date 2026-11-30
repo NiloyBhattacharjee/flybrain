@@ -570,37 +570,73 @@ func animate(delta: float) -> void:
         fly_cam.look_at(fly.position + Vector3(0, 0.3, 0), Vector3.UP)
 
 
+func orbit(rel: Vector2) -> void:
+    if brain_mode:
+        brain_touched = true
+        brain_yaw += rel.x * 0.006
+        brain_pitch = clampf(brain_pitch + rel.y * 0.006, -1.4, 1.4)
+    elif free_cam:
+        look_yaw -= rel.x * 0.005
+        look_pitch = clampf(look_pitch - rel.y * 0.005, -1.5, 1.5)
+    else:
+        cam_yaw -= rel.x * 0.006
+        cam_pitch = clampf(cam_pitch + rel.y * 0.006, 0.15, 1.5)
+
+
+func zoom(f: float) -> void:                           # f < 1 closer, f > 1 further
+    if brain_mode:
+        brain_zoom = clampf(brain_zoom * f, 0.9, 5.0)
+    elif free_cam:                                     # no wheel zoom in free camera; a pinch flies forward / back
+        cam.position += -cam.global_transform.basis.z * (1.0 - f) * 30.0
+    else:
+        cam_dist = clampf(cam_dist * f, 6.0, 80.0)
+
+
+func tap(pos: Vector2) -> void:                        # a click, or a finger tap on the 3D view
+    if brain_mode:
+        pick_neuron(pos)
+    elif tool != "":
+        var hit = Plane(Vector3.UP, 0).intersects_ray(cam.project_ray_origin(pos), cam.project_ray_normal(pos))
+        if hit != null:
+            send({"cmd": "place", "kind": tool, "x": int(floor(hit.x + W / 2.0)), "y": int(floor(hit.z + H / 2.0))})
+
+
+# touch: fingers that went down on the 3D view (not on a panel) -> [position now, distance travelled]
+var touches := {}
+
+
 func _unhandled_input(event: InputEvent) -> void:
     if event is InputEventMouseButton:
         if event.button_index == MOUSE_BUTTON_RIGHT:
             orbiting = event.pressed
         elif event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
-            if brain_mode:
-                brain_zoom = max(0.9, brain_zoom * 0.9)
-            else:
-                cam_dist = max(6.0, cam_dist * 0.9)
+            zoom(0.9)
         elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
-            if brain_mode:
-                brain_zoom = min(5.0, brain_zoom * 1.1)
-            else:
-                cam_dist = min(80.0, cam_dist * 1.1)
-        elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed and brain_mode:
-            pick_neuron(event.position)
-        elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed and tool != "":
-            var hit = Plane(Vector3.UP, 0).intersects_ray(cam.project_ray_origin(event.position), cam.project_ray_normal(event.position))
-            if hit != null:
-                send({"cmd": "place", "kind": tool, "x": int(floor(hit.x + W / 2.0)), "y": int(floor(hit.z + H / 2.0))})
+            zoom(1.1)
+        elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed and event.device != InputEvent.DEVICE_ID_EMULATION:
+            tap(event.position)                        # touch taps come from the screen-touch release below
     elif event is InputEventMouseMotion and orbiting:
-        if brain_mode:
-            brain_touched = true
-            brain_yaw += event.relative.x * 0.006
-            brain_pitch = clampf(brain_pitch + event.relative.y * 0.006, -1.4, 1.4)
-        elif free_cam:
-            look_yaw -= event.relative.x * 0.005
-            look_pitch = clampf(look_pitch - event.relative.y * 0.005, -1.5, 1.5)
-        else:
-            cam_yaw -= event.relative.x * 0.006
-            cam_pitch = clampf(cam_pitch + event.relative.y * 0.006, 0.15, 1.5)
+        orbit(event.relative)
+    elif event is InputEventScreenTouch:
+        if event.pressed:
+            touches[event.index] = [event.position, 0.0]
+        elif touches.has(event.index):
+            if touches.size() == 1 and touches[event.index][1] < 12.0:     # a tap, not the end of a drag
+                tap(event.position)
+            touches.erase(event.index)
+    elif event is InputEventScreenDrag and touches.has(event.index):
+        var t: Array = touches[event.index]
+        t[1] += event.relative.length()
+        if touches.size() == 1:
+            orbit(event.relative)
+        elif touches.size() == 2:                      # pinch: zoom by how much the fingers spread
+            var other: Vector2 = touches[touches.keys().filter(func(k): return k != event.index)[0]][0]
+            var before: float = t[0].distance_to(other)
+            var after: float = event.position.distance_to(other)
+            if before > 1.0 and after > 1.0:
+                zoom(before / after)
+            t[1] += 100.0                              # a pinch never counts as a tap
+        t[0] = event.position
     elif event is InputEventKey and event.pressed and not event.echo:
         var moves := {KEY_UP: [0, -1], KEY_DOWN: [0, 1], KEY_LEFT: [-1, 0], KEY_RIGHT: [1, 0]}
         if moves.has(event.keycode):
@@ -831,8 +867,26 @@ func build_ui() -> void:
     lbox.add_child(button("Speed", func(): send({"cmd": "action", "name": "speed"})))
     lbox.add_child(spacer(6))
     lbox.add_child(button("Free camera", func(): toggle_free_cam()))
-    lbox.add_child(spacer(6))
-    lbox.add_child(label("right-drag  orbit / look\nwheel  zoom\nC  free camera: WASD, Q/E, Shift\nF  follow / overview\narrows  move the fly\nspace  pause", DIM, 11))
+    if DisplayServer.is_touchscreen_available():       # the keyboard-only controls, as buttons
+        lbox.add_child(button("Follow / overview", func():
+            free_cam = false
+            follow = not follow))
+        lbox.add_child(button("Pause", func(): send({"cmd": "action", "name": "pause"})))
+        lbox.add_child(spacer(6))
+        lbox.add_child(caps("Move the fly"))
+        var pad := HBoxContainer.new()
+        for m in [["left", -1, 0], ["up", 0, -1], ["down", 0, 1], ["right", 1, 0]]:
+            var dx: int = m[1]
+            var dy: int = m[2]
+            var mb := button(m[0], func(): send({"cmd": "move", "dx": dx, "dy": dy}))
+            mb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+            pad.add_child(mb)
+        lbox.add_child(pad)
+        lbox.add_child(spacer(6))
+        lbox.add_child(label("drag  orbit / look\npinch  zoom (free camera: fly)\ntap  place, or pick a neuron", DIM, 11))
+    else:
+        lbox.add_child(spacer(6))
+        lbox.add_child(label("right-drag  orbit / look\nwheel  zoom\nC  free camera: WASD, Q/E, Shift\nF  follow / overview\narrows  move the fly\nspace  pause", DIM, 11))
     # right: the brain (the only colour), then missions and memory
     var right := glass_panel()
     right.position = Vector2(1236, 96)

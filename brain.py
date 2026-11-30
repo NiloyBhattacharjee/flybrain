@@ -6,9 +6,11 @@ few hundred ms from rest, and returns every neuron's firing rate.
 """
 import numpy as np
 import pandas as pd
-from brian2 import PoissonGroup, Synapses, Network, ms, Hz, mV, volt
-
-from model import create_model, default_params as P
+try:
+    from brian2 import PoissonGroup, Synapses, Network, ms, Hz, mV, volt
+    from model import create_model, default_params as P
+except ImportError:             # Android: no Brian2; only Atlas and the fast brain are used there
+    pass
 
 COMP = './Completeness_783.csv'
 CON = './Connectivity_783.parquet'

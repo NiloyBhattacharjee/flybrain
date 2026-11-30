@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22)
+project(fastcore C)
+add_library(fastcore SHARED ../../../fastcore.c)
+target_compile_options(fastcore PRIVATE -O3)
+target_link_libraries(fastcore m)

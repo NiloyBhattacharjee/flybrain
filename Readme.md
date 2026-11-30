@@ -49,6 +49,23 @@ winget install GodotEngine.GodotEngine          # once, for the 3D game
 
 Loading the connectome takes about a minute. Brian2 2.9 breaks with NumPy 2.4, hence the pin.
 
+### Android
+
+The whole brain runs on the phone: the brain server runs in the app on Python (Chaquopy), and
+the step loop is `fastcore.c`, because numba doesn't run on Android.
+You need Android Studio (its SDK and its bundled JDK 21), Python 3.13, and Godot's 4.7.2 export
+templates with Android.
+
+```bash
+.venv\Scripts\python -c "import fastbrain; fastbrain.save_npz()"   # once: the connectome as numpy (data/con783.npz)
+# once: unzip libs/ from %APPDATA%\Godot\export_templates\4.7.2.stable\android_source.zip into godot\android\build\
+Godot_v4.7.2-stable_win64_console.exe --headless --path godot --export-debug Android ../build/flybrain.apk
+adb install -r build\flybrain.apk
+```
+
+The APK is about 310 MB, 64-bit ARM and x86_64 only. The brain takes about 20 s to load and uses about 900 MB of RAM.
+The game is still built for a mouse and keyboard: tapping works, but the keyboard shortcuts and right-drag don't.
+
 ### Controls (3D game)
 
 | Key / mouse | Action |

@@ -5,3 +5,11 @@ results/local/
 .possession_save.json
 godot/.godot/
 recordings/
+data/con783.npz
+/build/
+godot/android/build/build/
+godot/android/build/.gradle/
+godot/android/build/.cxx/
+godot/android/build/src/main/python/
+godot/android/build/src/main/assets/
+godot/android/build/libs/

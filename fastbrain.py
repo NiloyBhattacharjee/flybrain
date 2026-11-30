@@ -9,17 +9,23 @@ input arrives; the step loop is compiled with numba.
 
 python fastbrain.py   compares it with the Brian2 model on the same stimuli
 """
+import ctypes
 import math
+import os
 
 import numpy as np
 import pandas as pd
-from numba import njit
+try:
+    from numba import njit
+    _jit = njit(cache=True)
+except ImportError:                             # Android: no numba, the step loop is fastcore.c
+    njit = None
+    _jit = lambda f: f
 
 from brain import Atlas, CON, ANN
-from model import default_params as P
 
+CON_NPZ = './data/con783.npz'                    # the connectome as numpy arrays, for phones without pyarrow
 DT = 0.1                                        # ms, Brian2's default clock
-MS = lambda q: float(q / P['t_mbr'] * 20)        # brian quantity in ms (t_mbr is 20 ms)
 TAU_M, TAU_S = 20.0, 5.0                         # membrane and synaptic time constants, ms
 V_TH = 7.0                                       # threshold above rest, mV (v_th - v_0)
 W_SYN = 0.275                                    # mV per synapse
@@ -36,12 +42,12 @@ EGK = EG ** np.arange(_KT)
 KMAX = 1.001 * (math.exp(-_T_PEAK / TAU_M) - math.exp(-_T_PEAK / TAU_S)) * TAU_S / (TAU_M - TAU_S)  # peak rise per mV of g
 
 
-@njit(cache=True)
+@_jit
 def _seed(seed):
     np.random.seed(seed)
 
 
-@njit(cache=True)
+@_jit
 def _advance(i, n, u, g, a, ea, tau_a, last, rfc, tupd):
     """Bring a sleeping neuron's state forward through step n with the exact solution (no input arrived
     while it slept, so this equals stepping it every 0.1 ms). Refractory steps stay frozen, as in Brian2."""
@@ -66,7 +72,7 @@ def _advance(i, n, u, g, a, ea, tau_a, last, rfc, tupd):
     tupd[i] = n + 1
 
 
-@njit(cache=True)
+@_jit
 def _simulate(steps, step0, u, g, a, ea, ka, tau_a, ainc, last, rfc, tupd, ptr, post, w, gain, targets, p, A, na, active,
               ring, ring_len, spk, counts):
     """The whole step loop, compiled. Same order as Brian2: update -> threshold -> deliver -> reset.
@@ -135,6 +141,35 @@ def _simulate(steps, step0, u, g, a, ea, ka, tau_a, ainc, last, rfc, tupd, ptr, 
     return na
 
 
+def _c_kernel():
+    """_seed and _simulate from fastcore.c through ctypes, for when numba isn't there (Android)."""
+    lib = ctypes.CDLL(os.environ.get('FASTCORE_LIB', 'libfastcore.so'))
+    I, D, V = ctypes.c_int64, ctypes.c_double, ctypes.c_void_p
+
+    def arr(x, dt):                                   # a wrong dtype or a strided view would corrupt memory
+        assert x.dtype == dt and x.flags.c_contiguous, (x.dtype, dt)
+        return x.ctypes.data
+
+    lib.fc_init.argtypes = [D] * 8 + [I, V, V, I]
+    lib.fc_init(EM, EG, K, V_TH, W_STIM, KMAX, TAU_S, TAU_M, DELAY, arr(EMK, np.float64), arr(EGK, np.float64), len(EMK))
+    lib.fc_seed.argtypes = [I]
+    lib.fc_simulate.restype = I
+    lib.fc_simulate.argtypes = [I, I, V, V, V, D, D, D, D, V, V, V, V, V, V, V, V, I, V, V, I, V, V, I, V, V, V]
+
+    def simulate(steps, step0, u, g, a, ea, ka, tau_a, ainc, last, rfc, tupd, ptr, post, w, gain, targets, p, A, na,
+                 active, ring, ring_len, spk, counts):
+        f, i = np.float64, np.int64
+        return lib.fc_simulate(steps, step0, arr(u, f), arr(g, f), arr(a, f), ea, ka, tau_a, ainc, arr(last, i),
+                               arr(rfc, i), arr(tupd, i), arr(ptr, i), arr(post, np.int32), arr(w, f), arr(gain, f),
+                               arr(targets, i), len(targets), arr(p, f), arr(A, i), na, arr(active, np.bool_),
+                               arr(ring, i), ring.shape[1], arr(ring_len, i), arr(spk, i), arr(counts, i))
+    return lib.fc_seed, simulate
+
+
+if njit is None:
+    _seed, _simulate = _c_kernel()
+
+
 class FastBrain(Atlas):
     def __init__(self, seed=None, fatigue_mv=0.0, fatigue_ms=200.0, fix_smell=False):
         """fatigue_mv: spike-frequency adaptation, the brake each spike adds (mV), fading with
@@ -145,12 +180,17 @@ class FastBrain(Atlas):
         super().__init__()
         self.set_fatigue(fatigue_mv, fatigue_ms)
         self.fix_smell = fix_smell
-        con = pd.read_parquet(CON, columns=['Presynaptic_Index', 'Postsynaptic_Index', 'Excitatory x Connectivity'])
-        pre = con['Presynaptic_Index'].to_numpy()
-        order = np.argsort(pre, kind='stable')
-        self.post = con['Postsynaptic_Index'].to_numpy()[order].astype(np.int32)
-        self.w0 = (con['Excitatory x Connectivity'].to_numpy()[order] * W_SYN).astype(np.float64)
-        self.ptr = np.searchsorted(pre[order], np.arange(self.n + 1)).astype(np.int64)
+        if os.path.exists(CON_NPZ):                                     # phone build: see save_npz
+            d = np.load(CON_NPZ)
+            self.post, self.ptr = d['post'], d['ptr']
+            self.w0 = d['w'].astype(np.float64) * W_SYN
+        else:
+            con = pd.read_parquet(CON, columns=['Presynaptic_Index', 'Postsynaptic_Index', 'Excitatory x Connectivity'])
+            pre = con['Presynaptic_Index'].to_numpy()
+            order = np.argsort(pre, kind='stable')
+            self.post = con['Postsynaptic_Index'].to_numpy()[order].astype(np.int32)
+            self.w0 = (con['Excitatory x Connectivity'].to_numpy()[order] * W_SYN).astype(np.float64)
+            self.ptr = np.searchsorted(pre[order], np.arange(self.n + 1)).astype(np.int64)
         if fix_smell:
             self._fix_smell_signs()
         self.w = self.w0
@@ -371,6 +411,12 @@ class FastBrain(Atlas):
     def live_stop(self):
         self.rest()
         self._drive([])
+
+
+def save_npz():
+    """Write CON_NPZ, the connectome as numpy arrays, for the phone build (no pyarrow on Android)."""
+    b = FastBrain()
+    np.savez(CON_NPZ, post=b.post, ptr=b.ptr, w=np.rint(b.w0 / W_SYN).astype(np.int32))
 
 
 if __name__ == '__main__':

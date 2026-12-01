@@ -50,7 +50,9 @@ var nodes := {}          # "kind:x:y" -> Node3D for items, glass and rocks
 var shadow_disc: MeshInstance3D
 var bird: Node3D
 
-var brain_mm: MultiMesh
+var brain_mm: MultiMesh      # every neuron: solid, dim specks
+var brain_spark: MultiMesh   # firing neurons only: bright, additive, on top
+const SPARKS := 20000        # ponytail: a seizure can light more than this; extra sparks just aren't drawn
 var brain_pivot: Node3D
 var brain_rest := PackedColorArray()
 var brain_cat := PackedInt32Array()
@@ -555,16 +557,22 @@ func animate(delta: float) -> void:
         brain_cam.position = Vector3(0, 0.08, brain_zoom)
         brain_cam.look_at(Vector3.ZERO, Vector3.UP)
         var fade := pow(0.05, delta)
+        var k := 0                                           # firing neurons go on the spark layer, drawn over everything
         for i in brain_glow.keys():
             var g: float = brain_glow[i] * fade
             if g < 0.05:
-                brain_mm.set_instance_color(i, brain_rest[i])
                 brain_glow.erase(i)
             else:
                 brain_glow[i] = g
-                brain_mm.set_instance_color(i, brain_rest[i].lerp(brain_lit[i], g))
-        if sel_neuron >= 0:                                  # the neuron you picked blinks white
-            brain_mm.set_instance_color(sel_neuron, Color(1, 1, 1) if Time.get_ticks_msec() % 600 < 400 else brain_rest[sel_neuron])
+                if k < SPARKS:
+                    brain_spark.set_instance_transform(k, Transform3D(Basis(), brain_pos[i]))
+                    brain_spark.set_instance_color(k, brain_lit[i] * g)
+                    k += 1
+        if sel_neuron >= 0 and k < SPARKS and Time.get_ticks_msec() % 600 < 400:   # the neuron you picked blinks white
+            brain_spark.set_instance_transform(k, Transform3D(Basis().scaled(Vector3.ONE * 1.6), brain_pos[sel_neuron]))
+            brain_spark.set_instance_color(k, Color(1, 1, 1))
+            k += 1
+        brain_spark.visible_instance_count = k
     if fly_cam != null and brain_mode:
         fly_cam.position = fly.position + Vector3(2.6, 2.2, 2.6)
         fly_cam.look_at(fly.position + Vector3(0, 0.3, 0), Vector3.UP)
@@ -629,9 +637,12 @@ func build_brain(pos: Array, cats: Array, regions: Array) -> void:
     var env := Environment.new()
     env.background_mode = Environment.BG_COLOR
     env.background_color = Color("#050507")
-    env.glow_enabled = true
-    env.glow_intensity = 1.0
-    env.glow_bloom = 0.12
+    env.glow_enabled = true                        # a tight glow on firing neurons only: no bloom haze
+    env.glow_intensity = 0.8
+    env.glow_bloom = 0.0
+    env.glow_hdr_threshold = 0.6
+    for lv in range(7):
+        env.set_glow_level(lv, 1.0 if lv <= 1 else 0.0)
     var we := WorldEnvironment.new()
     we.environment = env
     vp.add_child(we)
@@ -655,7 +666,7 @@ func build_brain(pos: Array, cats: Array, regions: Array) -> void:
         brain_pos[i] = Vector3(pos[i * 3], -float(pos[i * 3 + 1]), pos[i * 3 + 2])
         brain_mm.set_instance_transform(i, Transform3D(Basis(), brain_pos[i]))
         var rc := Color(REGION_COL[int(regions[i])])
-        var rest := rc * 0.075
+        var rest := rc * 0.22                          # solid specks, depth-sorted: crisp, not fog
         rest.a = 1.0
         brain_rest[i] = rest
         var c := int(cats[i])
@@ -669,10 +680,24 @@ func build_brain(pos: Array, cats: Array, regions: Array) -> void:
     var m := StandardMaterial3D.new()
     m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
     m.vertex_color_use_as_albedo = true
-    m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-    m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
     mmi.material_override = m
     brain_pivot.add_child(mmi)
+    brain_spark = MultiMesh.new()
+    brain_spark.transform_format = MultiMesh.TRANSFORM_3D
+    brain_spark.use_colors = true
+    brain_spark.mesh = box(Vector3(0.012, 0.012, 0.012))
+    brain_spark.instance_count = SPARKS
+    brain_spark.visible_instance_count = 0
+    var smi := MultiMeshInstance3D.new()
+    smi.multimesh = brain_spark
+    var sm := StandardMaterial3D.new()
+    sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+    sm.vertex_color_use_as_albedo = true
+    sm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+    sm.no_depth_test = true                            # activity deep inside still shows
+    sm.render_priority = 1
+    smi.material_override = sm
+    brain_pivot.add_child(smi)
     ui.brain_view.texture = vp.get_texture()
     ui.big_brain.texture = vp.get_texture()
     # a small live camera on the fly, shown inside Brain mode

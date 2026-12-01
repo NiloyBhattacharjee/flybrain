@@ -53,6 +53,24 @@ var bird: Node3D
 var brain_mm: MultiMesh      # every neuron: solid, dim specks
 var brain_spark: MultiMesh   # firing neurons only: bright, additive, on top
 const SPARKS := 20000        # ponytail: a seizure can light more than this; extra sparks just aren't drawn
+
+# charts (G): command traces, feelings, regions firing, whole-brain raster. Fed by every state message.
+const CMD_N := 200           # 10 s of 50 ms states
+const FEEL_N := 1200         # 60 s
+const CMD_MAX := 400.0       # Hz: one shared scale for every command row
+const FEEL := [["pleasure", "joy", "#e24d8b"], ["pain", "hurt", "#eb6263"], ["frustration", "frus", "#d28e05"],
+               ["hunger", "hunger", "#00a888"], ["sleep need", "sleep", "#9887ef"]]
+const RASTER_ROWS := 180
+var cmd_names := []
+var cmd_hist := []           # per command: Array of Hz, oldest first
+var feel_hist := []          # per feeling: Array of 0..1+
+var brain_region := PackedInt32Array()
+var region_size := PackedInt32Array()
+var region_rate := PackedFloat32Array()    # smoothed share of each region's cells firing
+var raster_bin := PackedInt32Array()       # neuron -> raster row (rows grouped by region)
+var raster_img: Image
+var raster_tex: ImageTexture
+var raster_col := 0
 var brain_pivot: Node3D
 var brain_rest := PackedColorArray()
 var brain_cat := PackedInt32Array()
@@ -399,7 +417,53 @@ func on_state(m: Dictionary) -> void:
     sync_things(m)
     for i in m["lit"]:
         brain_glow[int(i)] = 1.0
+    charts_push(m)
     update_ui(m)
+
+
+func push_hist(h: Array, v: float, keep: int) -> void:
+    h.append(v)
+    if h.size() > keep:
+        h.pop_front()
+
+
+func charts_push(m: Dictionary) -> void:
+    if raster_img == null:
+        return
+    if cmd_hist.is_empty():
+        for c in m["cmds"]:
+            cmd_names.append(c[0])
+            cmd_hist.append([])
+        for f in FEEL:
+            feel_hist.append([])
+    for k in range(cmd_hist.size()):
+        push_hist(cmd_hist[k], float(m["cmds"][k][1]), CMD_N)
+    for k in range(FEEL.size()):
+        push_hist(feel_hist[k], float(m[FEEL[k][1]]), FEEL_N)
+    var cnt := PackedInt32Array()
+    cnt.resize(region_size.size())
+    cnt.fill(0)
+    for r in range(RASTER_ROWS):                          # the raster: a new column for this 50 ms
+        raster_img.set_pixel(raster_col, r, Color(0, 0, 0, 0))
+    var bins := {}                                        # raster row -> [cells firing, region]
+    for i in m["lit"]:                                    # ponytail: per-neuron loop; a seizure (tens of thousands lit) costs a few ms
+        var j := int(i)
+        var r := brain_region[j]
+        cnt[r] += 1
+        var b := raster_bin[j]
+        bins[b] = [bins[b][0] + 1 if bins.has(b) else 1, r]
+    var per_row := float(brain_region.size()) / RASTER_ROWS
+    for b in bins:                                        # brightness = share of the row's cells firing (full at 10%)
+        var col := Color(REGION_COL[bins[b][1]])
+        col.a = clampf(bins[b][0] / (per_row * 0.10), 0.12, 1.0)
+        raster_img.set_pixel(raster_col, b, col)
+    raster_col = (raster_col + 1) % CMD_N
+    raster_tex.update(raster_img)
+    for r in range(cnt.size()):
+        if region_size[r] > 0:
+            region_rate[r] = lerpf(region_rate[r], float(cnt[r]) / region_size[r], 0.3)
+    if ui.has("charts") and ui.charts.visible:
+        ui.charts.queue_redraw()
 
 
 func sync_things(m: Dictionary) -> void:
@@ -617,6 +681,8 @@ func _unhandled_input(event: InputEvent) -> void:
             toggle_free_cam()
         elif event.keycode == KEY_B:
             toggle_brain_mode()
+        elif event.keycode == KEY_G:
+            toggle_charts()
         elif event.keycode == KEY_F:
             free_cam = false
             follow = not follow
@@ -700,6 +766,28 @@ func build_brain(pos: Array, cats: Array, regions: Array) -> void:
     brain_pivot.add_child(smi)
     ui.brain_view.texture = vp.get_texture()
     ui.big_brain.texture = vp.get_texture()
+    # charts: each neuron's region, and its raster row (all neurons, sorted by region, binned into rows)
+    brain_region.resize(n)
+    region_size.resize(REGION_COL.size())
+    region_size.fill(0)
+    region_rate.resize(REGION_COL.size())
+    region_rate.fill(0.0)
+    for i in range(n):
+        brain_region[i] = int(regions[i])
+        region_size[brain_region[i]] += 1
+    var start := PackedInt32Array()
+    start.resize(region_size.size())
+    var total := 0
+    for r in range(region_size.size()):
+        start[r] = total
+        total += region_size[r]
+    raster_bin.resize(n)
+    for i in range(n):
+        var r := brain_region[i]
+        raster_bin[i] = int(start[r] * RASTER_ROWS / n)
+        start[r] += 1
+    raster_img = Image.create(CMD_N, RASTER_ROWS, false, Image.FORMAT_RGBA8)
+    raster_tex = ImageTexture.create_from_image(raster_img)
     # a small live camera on the fly, shown inside Brain mode
     var fvp := SubViewport.new()
     fvp.size = Vector2i(600, 400)
@@ -826,6 +914,7 @@ func build_ui() -> void:
     ui.sbox.visible = false
     holder.add_child(ui.sbox)
     lbox.add_child(button("Brain mode   (B)", func(): toggle_brain_mode()))
+    lbox.add_child(button("Charts   (G)", func(): toggle_charts()))
     lbox.add_child(spacer(8))
     lbox.add_child(caps("Interact"))
     var actions := [["Give sugar", "sugar"], ["Give salt", "salt"], ["Give water", "water"], ["Give bitter poison", "bitter"],
@@ -857,7 +946,7 @@ func build_ui() -> void:
     lbox.add_child(spacer(6))
     lbox.add_child(button("Free camera", func(): toggle_free_cam()))
     lbox.add_child(spacer(6))
-    lbox.add_child(label("right-drag  orbit / look\nwheel  zoom\nC  free camera: WASD, Q/E, Shift\nF  follow / overview\narrows  move the fly\nspace  pause", DIM, 11))
+    lbox.add_child(label("G  charts\nright-drag  orbit / look\nwheel  zoom\nC  free camera: WASD, Q/E, Shift\nF  follow / overview\narrows  move the fly\nspace  pause", DIM, 11))
     # right: the brain (the only colour), then missions and memory
     var right := glass_panel()
     right.position = Vector2(1236, 96)
@@ -885,6 +974,16 @@ func build_ui() -> void:
     ui.big_brain.mouse_filter = Control.MOUSE_FILTER_IGNORE
     ui.big_brain.visible = false
     root.add_child(ui.big_brain)
+    # charts (G): over the lower part of the centre view
+    ui.charts_panel = glass_panel()
+    ui.charts_panel.add_theme_stylebox_override("panel", flat("#0c0c10f2", LINE, 4, 14))
+    ui.charts_panel.position = Vector2(274, 300)
+    ui.charts_panel.size = Vector2(942, 450)
+    ui.charts_panel.visible = false
+    root.add_child(ui.charts_panel)
+    ui.charts = Control.new()
+    ui.charts.draw.connect(draw_charts)
+    ui.charts_panel.add_child(ui.charts)
     ui.big_note = label("click a neuron to inspect it   ·   right-drag to turn   ·   wheel to zoom   ·   B to go back", DIM, 11)
     ui.big_note.position = Vector2(610, 746)
     ui.big_note.visible = false
@@ -1042,6 +1141,91 @@ func build_ui() -> void:
     fadeout.colors = PackedColorArray([Color(1, 1, 1, 0.9), Color(1, 1, 1, 0.0)])
     ui.sparks.color_ramp = fadeout
     root.add_child(ui.sparks)
+
+
+# ------------------------------------------------------------------ charts (G)
+func toggle_charts() -> void:
+    ui.charts_panel.visible = not ui.charts_panel.visible
+    ui.charts.queue_redraw()
+
+
+func chart_text(c: Control, pos: Vector2, text: String, color := DIM, size := 11, right := false) -> void:
+    var f := ThemeDB.fallback_font
+    if right:
+        pos.x -= f.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+    c.draw_string(f, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(color))
+
+
+func sparkline(c: Control, r: Rect2, h: Array, keep: int, top: float, color: Color) -> void:
+    # one row of a small multiple: oldest on the left, newest at the right edge; a shared scale 0..top
+    c.draw_line(Vector2(r.position.x, r.end.y), Vector2(r.end.x, r.end.y), Color(LINE), 1.0)
+    if h.size() < 2:
+        return
+    var pts := PackedVector2Array()
+    var dx := r.size.x / float(keep - 1)
+    var x0 := r.end.x - dx * (h.size() - 1)
+    for k in range(h.size()):
+        var v := clampf(float(h[k]) / top, 0.0, 1.0)
+        pts.append(Vector2(x0 + dx * k, r.end.y - v * r.size.y))
+    c.draw_polyline(pts, color, 2.0, true)
+
+
+func draw_charts() -> void:
+    var c: Control = ui.charts
+    if cmd_hist.is_empty():
+        chart_text(c, Vector2(0, 20), "waiting for the brain...")
+        return
+    var w := c.size.x
+    var half := (w - 28) / 2.0
+    var col2 := half + 28
+    # top left: commands to its body, last 10 s, one shared Hz scale
+    chart_text(c, Vector2(0, 12), "COMMANDS TO ITS BODY   last 10 s, 0-%d Hz" % int(CMD_MAX))
+    var rh := 26.0
+    for k in range(cmd_hist.size()):
+        var y := 26 + k * rh
+        var now := float(cmd_hist[k][-1]) if cmd_hist[k].size() > 0 else 0.0
+        chart_text(c, Vector2(0, y + 15), cmd_names[k], INK if now > 0 else DIM)
+        sparkline(c, Rect2(150, y, half - 210, rh - 6), cmd_hist[k], CMD_N, CMD_MAX, Color(CAT[12]))
+        chart_text(c, Vector2(half, y + 15), "%d Hz" % int(now), INK if now > 0 else DIM, 11, true)
+    # top right: feelings, last 60 s, one shared 0-100% scale
+    chart_text(c, Vector2(col2, 12), "FEELINGS   last 60 s, 0-100%")
+    var fh := 36.0
+    for k in range(FEEL.size()):
+        var y := 26 + k * fh
+        var now := float(feel_hist[k][-1]) if feel_hist[k].size() > 0 else 0.0
+        chart_text(c, Vector2(col2, y + 20), FEEL[k][0], INK)
+        sparkline(c, Rect2(col2 + 90, y, half - 150, fh - 8), feel_hist[k], FEEL_N, 1.0, Color(FEEL[k][2]))
+        chart_text(c, Vector2(w, y + 20), "%d%%" % int(round(now * 100)), INK, 11, true)
+    # bottom left: share of each region's cells firing (smoothed), scale fits the busiest region
+    var by := 230.0
+    var top := 0.01
+    for r in range(region_rate.size()):
+        top = maxf(top, region_rate[r])
+    chart_text(c, Vector2(0, by), "REGIONS FIRING   share of each region's cells, 0-%.1f%%" % (top * 100))
+    var bh := 16.0
+    var row := 0
+    for r in range(region_rate.size()):
+        if region_size[r] == 0:
+            continue
+        var y := by + 12 + row * bh
+        chart_text(c, Vector2(0, y + 11), REGION_NAME[r], INK)
+        var bw := (half - 210) * region_rate[r] / top
+        c.draw_rect(Rect2(150, y + 3, half - 210, bh - 6), Color("#ffffff0a"))
+        if bw >= 1.0:
+            c.draw_rect(Rect2(150, y + 3, bw, bh - 6), Color(REGION_COL[r]))
+        chart_text(c, Vector2(half, y + 11), "%.2f%%" % (region_rate[r] * 100), INK, 11, true)
+        row += 1
+    # bottom right: whole-brain raster, last 10 s; rows = every neuron, grouped by region; newest on the right
+    chart_text(c, Vector2(col2, by), "WHOLE BRAIN   all 138,639 neurons by region, last 10 s")
+    var rr := Rect2(col2, by + 12, half, c.size.y - by - 14)
+    c.draw_rect(rr, Color("#ffffff06"))
+    var split := float(raster_col) / CMD_N                    # ring buffer: oldest column first
+    var sw := rr.size.x * (1.0 - split)
+    c.draw_texture_rect_region(raster_tex, Rect2(rr.position, Vector2(sw, rr.size.y)),
+        Rect2(raster_col, 0, CMD_N - raster_col, RASTER_ROWS))
+    if raster_col > 0:
+        c.draw_texture_rect_region(raster_tex, Rect2(rr.position + Vector2(sw, 0), Vector2(rr.size.x - sw, rr.size.y)),
+            Rect2(0, 0, raster_col, RASTER_ROWS))
 
 
 func spacer(h: float) -> Control:
@@ -1345,6 +1529,8 @@ func run_test(delta: float) -> void:
             get_tree().quit()
         return
     var steps := [[1.0, {"cmd": "action", "name": "sugar"}], [9.0, {"cmd": "action", "name": "scare"}]]
+    if "charts" in OS.get_cmdline_user_args() and test_t - delta < 0.5 and test_t >= 0.5:
+        toggle_charts()
     if "male" in OS.get_cmdline_user_args() and test_t - delta < 1.5 and test_t >= 1.5:
         send({"cmd": "action", "name": "male"})
     if "heatlamp" in OS.get_cmdline_user_args() and test_t - delta < 1.5 and test_t >= 1.5 and not st.is_empty():

@@ -22,8 +22,8 @@ There are two ways to use it, both running the same brain:
 
 - **The 3D game** (Godot): a fly in an arena, the live brain beside it, a brain mode for
   optogenetics, drugs, lesions and electrodes, and a checklist of experiments.
-- **The terminal lab** (Textual): the same fly on a floor you draw on, with the brain map in
-  coloured blocks. Lighter, and it runs in any terminal.
+- **The terminal lab** (Textual): the same fly on a floor you draw on, with a map of the whole
+  brain, in black and white. Lighter, and it runs in any terminal.
 
 ## The 3D game
 
@@ -38,7 +38,7 @@ There are two ways to use it, both running the same brain:
 The fly walks on its own. Use the buttons on the left to give it sugar, salt, water or bitter
 poison, scare it with a shadow, cover its mouth, put glass in front of food, or bring in a
 courting male. Scenes set up the floor for you (obstacle course, pain zone, glass maze, learning
-test). With the left mouse button you place rocks, food, heat lamps and cold spots.
+test). With the left mouse button you place rocks, food, drops of vinegar, heat lamps and cold spots.
 
 The bottom bar shows what the brain is doing right now: its feeding neuron (EAT), its escape
 neuron (RUN), pleasure, pain, frustration, hunger and sleep need, followed by a plain-language
@@ -62,13 +62,19 @@ Press **B** and the brain fills the screen. From here you can:
 - **Lesion** it: the mushroom bodies (no more learning), all dopamine neurons, the central complex,
   or either optic lobe. Then see which missions stop working.
 
-### Charts (G)
+### Chart mode (C)
 
-![Charts: command neuron rates, feelings over time, share of each region firing, and a raster of the whole brain](docs/charts.png)
+![Chart mode: the fly and its brain on the left; commands, feelings, regions, senses and a whole-brain raster on the right](docs/charts.png)
 
-Press **G** for live charts: the commands the brain sends to its body over the last 10 s, its
-feelings over the last minute, how much of each brain region is firing, and a raster of all
-138,639 neurons grouped by region.
+Press **C** to track everything at once while you watch the fly act. On the left are a live camera
+on the fly and its live brain. On the right:
+
+- **Commands to its body**: the eat, escape, backward, forward, steering and heat/humidity
+  command neurons, last 10 s.
+- **Feelings**: pleasure, pain, frustration, hunger and sleep need, last 60 s.
+- **Regions firing**: the share of each brain region's cells firing right now.
+- **Senses**: its taste, touch, shadow, smell and temperature receptors, last 10 s.
+- **Whole brain**: a raster of all 138,639 neurons grouped by region, last 10 s.
 
 ### Also in the game
 
@@ -76,7 +82,7 @@ feelings over the last minute, how much of each brain region is firing, and a ra
 |---|---|
 | **Day, night and sleep** | A 4-minute day. A calm fly falls asleep (sooner at night), senses less while asleep, and wakes when disturbed. Keep it awake and it gets sluggish, then sleeps longer to recover. |
 | **A courting male** | He follows her and sings. His song reaches her hearing organ and his cVA pheromone her antenna; in this model the song startles her into jumping away. |
-| **Learning** | Pair a smell with reward or punishment. Its mushroom body learns, and later it steers toward or away from that smell. |
+| **Learning** | Pair a smell with reward or punishment. Its mushroom body learns, and later it steers toward or away from that smell. It can learn four smells: fruity (sugar), musty (poison), vinegar (drops you place) and the male's cVA (teach her to avoid him). CO2 and mould (geosmin) can't be learned: in this wiring they never reach the mushroom body, as in real flies, where they are hard-wired alarms. |
 | **Hunger** | A starved fly's sugar neurons respond more and its bitter neurons less. A full fly stops eating. |
 | **Missions** | A checklist of experiments, from "Feed the fly" to "Implant a memory" and "Puppet steering". |
 
@@ -85,11 +91,11 @@ feelings over the last minute, how much of each brain region is firing, and a ra
 | Key / mouse | Action |
 |---|---|
 | **B** | Brain mode |
-| **G** | Charts |
+| **C** | Chart mode |
 | Right-drag | Turn the camera (or the brain, in Brain mode) |
 | Wheel | Zoom |
 | Left-click | Place the selected tool, or inspect a neuron in Brain mode |
-| **C** | Free camera (WASD to fly around) |
+| **V** | Free camera (WASD to fly around) |
 | **F** | Follow the fly on / off |
 | Arrows | Move the fly by hand |
 
@@ -110,9 +116,9 @@ feelings over the last minute, how much of each brain region is firing, and a ra
 The same experiments with buttons: give it things, pick a scene, or draw rocks, glass and food
 on the floor. The right side shows what it senses (in Hz), how it feels, what it decides, what
 its mushroom body has learned, and a map of the whole brain where each block is a patch of
-neurons, lit when they fire. In the shot above the fly has reached the sugar: its feeding neuron
-fires at 80 Hz, pleasure is at 83%, and reward dopamine is teaching it that the fruity smell means
-food.
+neurons that brightens when they fire. In the shot above the fly has reached the sugar: its
+feeding neuron fires at 80 Hz, pleasure is at 71%, and reward dopamine is teaching it that the
+fruity smell means food.
 
 ## Install (Windows)
 

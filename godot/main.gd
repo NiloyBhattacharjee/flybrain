@@ -998,6 +998,13 @@ func build_ui() -> void:
     ui.big_brain.visible = false
     root.add_child(ui.big_brain)
     # chart mode (C): the fly and its brain on the left, every brain signal charted on the right
+    ui.chart_bg = ColorRect.new()                      # hides the arena behind, below the title
+    ui.chart_bg.color = Color("#050507")
+    ui.chart_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+    ui.chart_bg.offset_top = 88
+    ui.chart_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    ui.chart_bg.visible = false
+    root.add_child(ui.chart_bg)
     ui.charts_panel = glass_panel()
     ui.charts_panel.add_theme_stylebox_override("panel", flat("#0c0c10f2", LINE, 4, 14))
     ui.charts_panel.position = Vector2(450, 96)
@@ -1198,6 +1205,8 @@ func toggle_charts() -> void:
         toggle_brain_mode()
     ui.charts_panel.visible = on
     ui.chart_side.visible = on
+    ui.chart_bg.visible = on
+    ui.banner.visible = not on                         # the mission banner would sit on the chart titles
     ui.left.visible = not on
     ui.right.visible = not on
     ui.charts.queue_redraw()
@@ -1571,6 +1580,18 @@ func run_test(delta: float) -> void:
         if test_t >= 1.2 and f != int((test_t - delta - 1.2) / 0.1) and test_shots.size() > 0:
             ui.big_brain.texture.get_image().save_png("%s/f%03d.png" % [test_shots[0], f])
         if test_t >= 13.0:
+            get_tree().quit()
+        return
+    if "chartclip" in OS.get_cmdline_user_args():   # frames of chart mode: sugar, then a scare, then the male
+        if test_t - delta < 0.5 and test_t >= 0.5:
+            toggle_charts()
+        for s in [[1.5, "sugar"], [6.5, "scare"], [9.0, "male"]]:
+            if test_t - delta < s[0] and test_t >= s[0]:
+                send({"cmd": "action", "name": s[1]})
+        var f := int((test_t - 1.0) / 0.1)
+        if test_t >= 1.0 and f != int((test_t - delta - 1.0) / 0.1) and test_shots.size() > 0:
+            get_viewport().get_texture().get_image().save_png("%s/c%03d.png" % [test_shots[0], f])
+        if test_t >= 14.0:
             get_tree().quit()
         return
     if "brainmode" in OS.get_cmdline_user_args():

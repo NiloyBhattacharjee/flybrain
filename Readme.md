@@ -107,11 +107,11 @@ on the fly and its live brain. On the right:
 
 <div align="center">
 
-![The terminal lab's start screen](docs/tui-intro.png)
+![The terminal lab's start screen](docs/terminal-start.png)
 
 </div>
 
-![The terminal lab: the fly is eating sugar, its pleasure circuits are lit and it is learning that the fruity smell means food](docs/tui-sugar.png)
+![The terminal lab: the fly is eating sugar, its pleasure circuits are lit and it is learning that the fruity smell means food](docs/terminal-eating.png)
 
 The same experiments with buttons: give it things, pick a scene, or draw rocks, glass and food
 on the floor. The right side shows what it senses (in Hz), how it feels, what it decides, what

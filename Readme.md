@@ -64,7 +64,9 @@ Press **B** and the brain fills the screen. From here you can:
 
 ### Chart mode (C)
 
-![Chart mode: the fly and its brain on the left; commands, feelings, regions, senses and a whole-brain raster on the right](docs/charts.png)
+![Chart mode, live: the fly is given sugar, scared, then courted by a male, while every chart updates](docs/chart-mode.gif)
+
+*13 seconds of chart mode: the fly eats sugar (eat, pleasure and the sugar and fruity senses rise), is scared by a shadow (an escape spike), then a male arrives (his cVA smell shows under senses).*
 
 Press **C** to track everything at once while you watch the fly act. On the left are a live camera
 on the fly and its live brain. On the right:
@@ -155,7 +157,7 @@ about 900 MB of RAM. Tapping works, but the keyboard shortcuts and right-drag do
 The game has a test mode that plays itself and saves screenshots
 (`python play3d.py -- test brainmode shot=a.png shot=b.png shot=brain.png`; other modes:
 `heatlamp`, `male`, `charts`, `freecam`). `-- test brainclip shot=FOLDER` saves 10 frames a second
-of the brain alone, which is how the GIF above was made.
+of the brain alone, which is how the GIF above was made; `-- test chartclip shot=FOLDER` does the same for chart mode.
 
 </details>
 

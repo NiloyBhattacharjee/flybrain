@@ -13,3 +13,4 @@ godot/android/build/.cxx/
 godot/android/build/src/main/python/
 godot/android/build/src/main/assets/
 godot/android/build/libs/
+.venv-nmf/

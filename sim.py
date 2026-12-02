@@ -12,13 +12,14 @@ import numpy as np
 
 import valence
 from brain import super_classes, annotation
-from lab import (World, SENSOR_TYPES, BITTER, TOUCH, FRUITY, MUSTY, ODOR_ORNS, CHUNK_MS, FEED_HZ, ESCAPE_HZ,
-                 SPEEDS, LEARNED_TURN, SCENE_NOTE, CMD_HZ, MALE_SMELLS)
+from lab import (World, SENSOR_TYPES, BITTER, TOUCH, FRUITY, MUSTY, VINEGAR, CVA, ODOR_ORNS, CHUNK_MS, FEED_HZ, ESCAPE_HZ,
+                 SPEEDS, LEARNED_TURN, SCENE_NOTE, CMD_HZ, MALE_SMELLS, TEMP_TYPES)
 import math
 from fastbrain import W_SYN
 
 SENSES = {'sugar': ['LB3c'], 'bitter': BITTER, 'salt': ['LB3d'], 'water': ['LB3a'], 'touch': TOUCH,
-          'shadow': ['LPLC2'], 'fruity': FRUITY, 'musty': MUSTY}
+          'shadow': ['LPLC2'], 'fruity': FRUITY, 'musty': MUSTY, 'vinegar': VINEGAR, 'cva': CVA,
+          'heat': TEMP_TYPES['heat'], 'cold': TEMP_TYPES['cold']}
 MISSIONS = [  # id, title, how, points
     ('feed', 'Feed the fly', 'Give it sugar and let it eat 10 bites.', 100),
     ('scare', 'Make it run', 'Scare it with a shadow until it jumps away.', 100),
@@ -36,6 +37,7 @@ MISSIONS = [  # id, title, how, points
     ('sleep', 'Lights out', 'Leave it alone: a calm fly falls asleep, sooner at night.', 100),
     ('deprive', 'Sleep deprivation', 'Use "Keep it awake" until its sleep need passes 120%.', 200),
     ('serenade', 'Serenade', 'Bring in a male: his song reaches her hearing and startles her into a jump.', 150),
+    ('bad_company', 'Bad company', 'In Brain mode, pair cVA with punishment dopamine, then bring in a male: she steers away from him.', 250),
     ('sated', 'Full up', 'Feed it until it is full: a sated fly\'s sugar neurons barely answer and it stops eating.', 250),
 ]
 # optogenetics: real neuron groups the player can switch on or silence (Brain mode)
@@ -56,8 +58,8 @@ STIM = [  # key, label, neuron types (or prefix*), what it is
     ('colour_n', 'Photoreceptors R7, R8 (colour, UV)', ['R7', 'R8'], 'eyes'),
     ('co2_n', 'CO2 receptors (stress smell)', ['ORN_V'], 'smells'),
     ('geosmin_n', 'Geosmin receptors (mould, toxic)', ['ORN_DA2'], 'smells'),
-    ('cva_n', 'cVA receptors (male pheromone)', ['ORN_DA1'], 'smells'),
-    ('vinegar_n', 'Acid receptors (vinegar)', ['ORN_DP1m', 'ORN_DC4'], 'smells'),
+    ('cva_n', 'cVA receptors (male pheromone)', CVA, 'smells'),
+    ('vinegar_n', 'Acid receptors (vinegar)', VINEGAR, 'smells'),
     ('reward', 'Reward dopamine (PAM)', ['PAM*'], 'teaching'),
     ('punish', 'Punishment dopamine (PPL1)', ['PPL1*'], 'teaching'),
     ('mn9', 'Feeding motor neuron (MN9)', ['MN9'], 'decisions'),
@@ -342,6 +344,7 @@ class Sim:
             'items': [[x, y, k, a] for (x, y), (k, a) in w.items.items()],
             'glass': [list(p) for p in w.glass], 'rocks': [list(p) for p in w.rocks],
             'temps': [[x, y, k] for (x, y), k in w.temps.items()],
+            'smells': [[x, y, k] for (x, y), k in w.smells.items()],
             'why': self.explain(eat, run), 'events': events, 'new_missions': new, 'score': self.score,
             'missions': [[m, title, how, pts, m in self.done] for m, title, how, pts in MISSIONS],
             'lit': lit.tolist(), 'probing': w.probing, 'stims': self.stim, 'log': list(self.log),
@@ -380,6 +383,7 @@ class Sim:
             'sleep': w.asleep, 'deprive': w.pressure >= 1.2,
             'serenade': 'escape' in events and self.song > 0 and w.shadow is None and self.stim['gf'] != 'on',
             'sated': self.sated_run >= 5,                         # tasted the sugar and turned it down
+            'bad_company': w.male is not None and w.doing.startswith("avoiding the male's cVA"),
         }
         for m, title, _, pts in MISSIONS:
             if hit[m] and m not in self.done:
@@ -587,6 +591,18 @@ def self_check():
     s.command({'cmd': 'lesion_region', 'name': 'mb'})
     s.command({'cmd': 'stim', 'name': 'reward', 'mode': 'on'})
     s.command({'cmd': 'stim', 'name': 'fruity_n', 'mode': 'on'})
+    # the new smells: vinegar paired with reward is learned as good, and only vinegar
+    s.b.forget()
+    s.command({'cmd': 'stim', 'name': 'vinegar_n', 'mode': 'on'})
+    s.command({'cmd': 'stim', 'name': 'reward', 'mode': 'on'})
+    for _ in range(20):
+        st = s.step()
+    print('learned values after vinegar + reward:', st['values'])
+    v = st['values']                                  # fruity shares 17 Kenyon cells with vinegar, so it generalises a bit
+    assert v['vinegar'] >= 0.2 and v['vinegar'] > 3 * max(abs(v['musty']), abs(v['cva'])), v
+    s.command({'cmd': 'stim', 'name': 'reward', 'mode': 'on'})
+    s.command({'cmd': 'stim', 'name': 'vinegar_n', 'mode': 'on'})
+    s.b.forget()
     # recording
     s.command({'cmd': 'pin', 'i': int(s.b.groups['MN9'][0])})
     for _ in range(5):

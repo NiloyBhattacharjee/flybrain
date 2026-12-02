@@ -35,11 +35,16 @@ BITTER = ['LB1a', 'LB1b', 'LB1c', 'LB1d']
 TOUCH = ['BM_Ant', 'BM_Fr', 'BM_FrOr', 'BM_Hau']
 FRUITY = ['ORN_DM1', 'ORN_DM2', 'ORN_DM3', 'ORN_VA2', 'ORN_DM4']     # fruit-ester receptors
 MUSTY = ['ORN_DL5', 'ORN_DC1', 'ORN_VM7d', 'ORN_VM7v', 'ORN_DL1']    # a different set: no Kenyon-cell overlap
-ODOR_ORNS = {'fruity': FRUITY, 'musty': MUSTY}
+VINEGAR = ['ORN_DP1m', 'ORN_DC4']                                    # acid receptors
+CVA = ['ORN_DA1']                                                    # the male pheromone cVA
+# smells it can learn. CO2 (ORN_V) and geosmin (ORN_DA2) are left out on purpose: in this connectome they
+# reach ~1 and 0 Kenyon cells, so the mushroom body cannot learn them (in real flies they are innate alarms)
+ODOR_ORNS = {'fruity': FRUITY, 'musty': MUSTY, 'vinegar': VINEGAR, 'cva': CVA}
 ODOR_OF = {'sugar': 'fruity', 'bitter': 'musty'}                      # sugar smells fruity, poison smells musty
+ODOR_NAME = {'cva': "male's cVA"}
 SMELL_HZ, SMELL_RANGE, SMELL_MIN = 90, 3.0, 0.06                     # receptor rate at the source; fall-off in cells
 LEARNED_TURN = 0.12                                                  # how strong a memory must be to steer it
-SENSOR_TYPES = ['LB3c', 'LB3d', 'LB3a', 'LPLC2'] + BITTER + TOUCH + FRUITY + MUSTY
+SENSOR_TYPES = ['LB3c', 'LB3d', 'LB3a', 'LPLC2'] + BITTER + TOUCH + FRUITY + MUSTY + VINEGAR
 CYAN, BLUE = '#00e5ff', '#3d8bff'
 FOOD_COLOUR = {'sugar': AMBER, 'salt': '#ffd60a', 'bitter': RED, 'water': BLUE}
 FOOD = {  # kind -> (taste neuron types, icon, floor colour)
@@ -92,7 +97,8 @@ class World:
         self.items = {}            # (x, y) -> [kind, amount]; the fly can walk onto food and puddles
         self.glass, self.rocks = set(), set()
         self.temps = {}            # (x, y) -> 'heat' | 'cold'
-        self.male = None           # {'pos': (x, y), 'heading': k} while a male courts her
+        self.smells = {}           # (x, y) -> odor: a smell source with no taste (a vinegar drop)
+        self.male = None          # {'pos': (x, y), 'heading': k} while a male courts her
         self.fly = (self.w // 2, self.h // 2)
         self.heading = 0           # index into DIRS
         self.walking = True
@@ -144,6 +150,7 @@ class World:
             return
         self.items.pop((x, y), None)
         self.temps.pop((x, y), None)
+        self.smells.pop((x, y), None)
         self.glass.discard((x, y))
         self.rocks.discard((x, y))
         if kind == 'glass':
@@ -154,6 +161,8 @@ class World:
             self.items[(x, y)] = [kind, FOOD_UNITS]
         elif kind in TEMP_TYPES:
             self.temps[(x, y)] = kind
+        elif kind in ODOR_ORNS:
+            self.smells[(x, y)] = kind
 
     def take_food(self):
         self.items.clear()
@@ -236,20 +245,24 @@ class World:
             out[kind] = (max(old[0], left), max(old[1], right))
         return {k: v for k, v in out.items() if max(v) >= 0.05}
 
+    def odor_spots(self, odor):
+        """Every source of one smell: food, smell drops, and the male (he gives off cVA)."""
+        spots = [p for p, (kind, _) in self.items.items() if ODOR_OF.get(kind) == odor]
+        spots += [p for p, o in self.smells.items() if o == odor]
+        if odor == 'cva' and self.male is not None:
+            spots.append(self.male['pos'])
+        return spots
+
     def odor_levels(self):
         """How strongly it smells each odor right now (0..1), from the nearest source of each."""
         fx, fy = self.fly
-        lv = {}
-        for (x, y), (kind, _) in self.items.items():
-            odor = ODOR_OF.get(kind)
-            if odor:
-                lv[odor] = max(lv.get(odor, 0.0), math.exp(-math.hypot(x - fx, y - fy) / SMELL_RANGE))
+        lv = {o: max((math.exp(-math.hypot(x - fx, y - fy) / SMELL_RANGE) for x, y in self.odor_spots(o)), default=0.0)
+              for o in ODOR_ORNS}
         return {o: c for o, c in lv.items() if c >= SMELL_MIN}
 
     def odor_source(self, odor):
         fx, fy = self.fly
-        spots = [p for p, (kind, _) in self.items.items() if ODOR_OF.get(kind) == odor]
-        return min(spots, key=lambda p: math.hypot(p[0] - fx, p[1] - fy)) if spots else None
+        return min(self.odor_spots(odor), key=lambda p: math.hypot(p[0] - fx, p[1] - fy), default=None)
 
     def night(self):
         return self.clock >= 20 or self.clock < 6
@@ -421,8 +434,9 @@ class World:
                 v = values.get(odor, 0.0)
                 if abs(v) >= LEARNED_TURN:
                     self.steer(self.odor_source(odor), toward=v > 0)
-                    self.doing = (f'following the {odor} smell (it learned it means food)' if v > 0 else
-                                  f'avoiding the {odor} smell (it learned it means pain)')
+                    name = ODOR_NAME.get(odor, odor)
+                    self.doing = (f'following the {name} smell (it learned it means food)' if v > 0 else
+                                  f'avoiding the {name} smell (it learned it means pain)')
                     return events + ['seek_smell' if v > 0 else 'avoid_smell']
         if self.gave_up:
             self.doing = 'walking away (gave up)'
@@ -930,7 +944,7 @@ class LabScreen(Screen):
 
     def draw_memory(self):
         rows = [f'[b {GREEN}]WHAT IT HAS LEARNED[/]  [{DIM}](mushroom body memory)[/]']
-        for odor in ODOR_ORNS:
+        for odor in ('fruity', 'musty'):           # the terminal lab has no vinegar drops or male to learn from
             v = self.values.get(odor, 0.0)
             n = int(round(abs(v) * 10))
             bar = (' ' * (10 - n) + f'[{RED}]' + '█' * n + '[/]' + '│' + ' ' * 10) if v < 0 else \
@@ -1106,6 +1120,17 @@ def check():
     w.reset()
     ev = w.react(0, 0, values={'fruity': 0.0})
     assert 'seek_smell' not in ev, 'no memory: no steering'
+    w.place(fx + 3, fy, 'vinegar')
+    assert 'vinegar' in w.odor_levels() and w.senses().get('ORN_DC4', 0) > 0, 'a vinegar drop smells of vinegar'
+    w.heading = 4
+    ev = w.react(0, 0, values={'vinegar': 0.6})
+    assert 'seek_smell' in ev and DIRS[w.heading][0] > 0, 'vinegar learned as good: it heads toward the drop'
+    w.reset()
+    w.male = {'pos': (fx - 3, fy), 'heading': 0}
+    w.heading = 4
+    ev = w.react(0, 0, values={'cva': -0.5})
+    assert 'avoid_smell' in ev and DIRS[w.heading][0] > 0 and 'cVA' in w.doing, 'cVA learned as bad: it steers off the male'
+    w.reset()
     w.give('bitter')
     assert w.teaching() == (0.0, 1.0), 'tasting bitter = punishment signal'
     w.reset()

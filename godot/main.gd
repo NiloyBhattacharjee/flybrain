@@ -31,7 +31,7 @@ var cam_pitch := 0.62
 var cam_dist := 24.0
 var orbiting := false
 var follow := true       # F toggles between following the fly and the whole arena
-var free_cam := false    # C: free roam camera (WASD move, Q/E down/up, Shift fast, right-drag look)
+var free_cam := false    # V: free roam camera (WASD move, Q/E down/up, Shift fast, right-drag look)
 var look_yaw := 0.0
 var look_pitch := 0.0
 var arena: Node3D
@@ -54,13 +54,16 @@ var brain_mm: MultiMesh      # every neuron: solid, dim specks
 var brain_spark: MultiMesh   # firing neurons only: bright, additive, on top
 const SPARKS := 20000        # ponytail: a seizure can light more than this; extra sparks just aren't drawn
 
-# charts (G): command traces, feelings, regions firing, whole-brain raster. Fed by every state message.
+# chart mode (C): command traces, feelings, regions firing, whole-brain raster. Fed by every state message.
 const CMD_N := 200           # 10 s of 50 ms states
 const FEEL_N := 1200         # 60 s
 const CMD_MAX := 400.0       # Hz: one shared scale for every command row
 const FEEL := [["pleasure", "joy", "#e24d8b"], ["pain", "hurt", "#eb6263"], ["frustration", "frus", "#d28e05"],
                ["hunger", "hunger", "#00a888"], ["sleep need", "sleep", "#9887ef"]]
 const RASTER_ROWS := 180
+const SENSE_MAX := 200.0     # Hz: one shared scale for every sense row
+var sense_names := []
+var sense_hist := []         # per sense: Array of Hz, oldest first
 var cmd_names := []
 var cmd_hist := []           # per command: Array of Hz, oldest first
 var feel_hist := []          # per feeling: Array of 0..1+
@@ -440,6 +443,12 @@ func charts_push(m: Dictionary) -> void:
         push_hist(cmd_hist[k], float(m["cmds"][k][1]), CMD_N)
     for k in range(FEEL.size()):
         push_hist(feel_hist[k], float(m[FEEL[k][1]]), FEEL_N)
+    if sense_names.is_empty():
+        for k in m["senses"].keys():
+            sense_names.append(k)
+            sense_hist.append([])
+    for k in range(sense_names.size()):
+        push_hist(sense_hist[k], float(m["senses"].get(sense_names[k], 0)), CMD_N)
     var cnt := PackedInt32Array()
     cnt.resize(region_size.size())
     cnt.fill(0)
@@ -476,6 +485,8 @@ func sync_things(m: Dictionary) -> void:
         want["rock:%d:%d" % [int(r[0]), int(r[1])]] = r
     for t in m["temps"]:
         want["temp:%d:%d:%s" % [int(t[0]), int(t[1]), t[2]]] = t
+    for t in m.get("smells", []):
+        want["smell:%d:%d:%s" % [int(t[0]), int(t[1]), t[2]]] = t
     for key in nodes.keys():
         if not want.has(key):
             nodes[key].queue_free()
@@ -508,6 +519,14 @@ func make_thing(key: String, v: Array) -> Node3D:
         root.add_child(core)
         for k in range(3):                                   # rings showing how far it reaches
             var ring := mesh_node(cyl(1.2 + k * 1.3, 1.2 + k * 1.3, 0.004), mat(col, 1.0, 0.0, 0.05 - k * 0.012, 0.0, true))
+            ring.position.y = 0.01 + k * 0.002
+            root.add_child(ring)
+    elif key.begins_with("smell:"):                        # a drop of vinegar: a small pale puddle and its scent
+        var drop := mesh_node(cyl(0.3, 0.34, 0.04), mat("#d8cf8a", 0.15, 0.0, 0.85))
+        drop.position.y = 0.02
+        root.add_child(drop)
+        for k in range(2):
+            var ring := mesh_node(cyl(1.4 + k * 1.6, 1.4 + k * 1.6, 0.004), mat("#d8cf8a", 1.0, 0.0, 0.035 - k * 0.012, 0.0, true))
             ring.position.y = 0.01 + k * 0.002
             root.add_child(ring)
     elif key.begins_with("rock:"):
@@ -637,7 +656,7 @@ func animate(delta: float) -> void:
             brain_spark.set_instance_color(k, Color(1, 1, 1))
             k += 1
         brain_spark.visible_instance_count = k
-    if fly_cam != null and brain_mode:
+    if fly_cam != null and (brain_mode or ui.charts_panel.visible):
         fly_cam.position = fly.position + Vector3(2.6, 2.2, 2.6)
         fly_cam.look_at(fly.position + Vector3(0, 0.3, 0), Vector3.UP)
 
@@ -677,11 +696,11 @@ func _unhandled_input(event: InputEvent) -> void:
         var moves := {KEY_UP: [0, -1], KEY_DOWN: [0, 1], KEY_LEFT: [-1, 0], KEY_RIGHT: [1, 0]}
         if moves.has(event.keycode):
             send({"cmd": "move", "dx": moves[event.keycode][0], "dy": moves[event.keycode][1]})
-        elif event.keycode == KEY_C:
+        elif event.keycode == KEY_V:
             toggle_free_cam()
         elif event.keycode == KEY_B:
             toggle_brain_mode()
-        elif event.keycode == KEY_G:
+        elif event.keycode == KEY_C:
             toggle_charts()
         elif event.keycode == KEY_F:
             free_cam = false
@@ -766,6 +785,7 @@ func build_brain(pos: Array, cats: Array, regions: Array) -> void:
     brain_pivot.add_child(smi)
     ui.brain_view.texture = vp.get_texture()
     ui.big_brain.texture = vp.get_texture()
+    ui.chart_brain.texture = vp.get_texture()
     # charts: each neuron's region, and its raster row (all neurons, sorted by region, binned into rows)
     brain_region.resize(n)
     region_size.resize(REGION_COL.size())
@@ -800,6 +820,7 @@ func build_brain(pos: Array, cats: Array, regions: Array) -> void:
     fvp.add_child(fly_cam)
     fly_cam.current = true
     ui.fly_view.texture = fvp.get_texture()
+    ui.chart_fly.texture = fvp.get_texture()
 
 
 # ------------------------------------------------------------------ UI: quiet, monochrome
@@ -897,6 +918,7 @@ func build_ui() -> void:
     left.position = Vector2(24, 96)
     left.size = Vector2(230, 780)
     root.add_child(left)
+    ui.left = left
     var scroll := ScrollContainer.new()
     scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
     left.add_child(scroll)
@@ -914,7 +936,7 @@ func build_ui() -> void:
     ui.sbox.visible = false
     holder.add_child(ui.sbox)
     lbox.add_child(button("Brain mode   (B)", func(): toggle_brain_mode()))
-    lbox.add_child(button("Charts   (G)", func(): toggle_charts()))
+    lbox.add_child(button("Chart mode   (C)", func(): toggle_charts()))
     lbox.add_child(spacer(8))
     lbox.add_child(caps("Interact"))
     var actions := [["Give sugar", "sugar"], ["Give salt", "salt"], ["Give water", "water"], ["Give bitter poison", "bitter"],
@@ -933,7 +955,7 @@ func build_ui() -> void:
     lbox.add_child(spacer(10))
     lbox.add_child(caps("Place  (pick, then click the floor)"))
     var tools := HFlowContainer.new()
-    for kind in ["rock", "glass", "sugar", "bitter", "heat", "cold", "erase"]:
+    for kind in ["rock", "glass", "sugar", "bitter", "vinegar", "heat", "cold", "erase"]:
         var k: String = kind
         var tb := button(kind, func(): pick_tool(k))
         tb.custom_minimum_size = Vector2(62, 0)
@@ -946,12 +968,13 @@ func build_ui() -> void:
     lbox.add_child(spacer(6))
     lbox.add_child(button("Free camera", func(): toggle_free_cam()))
     lbox.add_child(spacer(6))
-    lbox.add_child(label("G  charts\nright-drag  orbit / look\nwheel  zoom\nC  free camera: WASD, Q/E, Shift\nF  follow / overview\narrows  move the fly\nspace  pause", DIM, 11))
+    lbox.add_child(label("C  chart mode\nright-drag  orbit / look\nwheel  zoom\nV  free camera: WASD, Q/E, Shift\nF  follow / overview\narrows  move the fly\nspace  pause", DIM, 11))
     # right: the brain (the only colour), then missions and memory
     var right := glass_panel()
     right.position = Vector2(1236, 96)
     right.size = Vector2(340, 780)
     root.add_child(right)
+    ui.right = right
     var rbox := VBoxContainer.new()
     rbox.add_theme_constant_override("separation", 6)
     var rscroll := ScrollContainer.new()
@@ -974,16 +997,41 @@ func build_ui() -> void:
     ui.big_brain.mouse_filter = Control.MOUSE_FILTER_IGNORE
     ui.big_brain.visible = false
     root.add_child(ui.big_brain)
-    # charts (G): over the lower part of the centre view
+    # chart mode (C): the fly and its brain on the left, every brain signal charted on the right
     ui.charts_panel = glass_panel()
     ui.charts_panel.add_theme_stylebox_override("panel", flat("#0c0c10f2", LINE, 4, 14))
-    ui.charts_panel.position = Vector2(274, 300)
-    ui.charts_panel.size = Vector2(942, 450)
+    ui.charts_panel.position = Vector2(450, 96)
+    ui.charts_panel.size = Vector2(1126, 654)
     ui.charts_panel.visible = false
     root.add_child(ui.charts_panel)
     ui.charts = Control.new()
     ui.charts.draw.connect(draw_charts)
     ui.charts_panel.add_child(ui.charts)
+    ui.chart_side = VBoxContainer.new()
+    ui.chart_side.position = Vector2(24, 96)
+    ui.chart_side.size = Vector2(410, 654)
+    ui.chart_side.add_theme_constant_override("separation", 6)
+    ui.chart_side.visible = false
+    root.add_child(ui.chart_side)
+    ui.chart_side.add_child(caps("What it does"))
+    var ff := PanelContainer.new()
+    ff.add_theme_stylebox_override("panel", flat("#0c0c10", LINE, 3, 2))
+    ui.chart_side.add_child(ff)
+    ui.chart_fly = TextureRect.new()
+    ui.chart_fly.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+    ui.chart_fly.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+    ui.chart_fly.custom_minimum_size = Vector2(406, 270)
+    ff.add_child(ui.chart_fly)
+    ui.chart_side.add_child(spacer(6))
+    ui.chart_side.add_child(caps("Its brain"))
+    var bf := PanelContainer.new()
+    bf.add_theme_stylebox_override("panel", flat("#050507", LINE, 3, 2))
+    bf.size_flags_vertical = Control.SIZE_EXPAND_FILL
+    ui.chart_side.add_child(bf)
+    ui.chart_brain = TextureRect.new()
+    ui.chart_brain.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+    ui.chart_brain.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+    bf.add_child(ui.chart_brain)
     ui.big_note = label("click a neuron to inspect it   ·   right-drag to turn   ·   wheel to zoom   ·   B to go back", DIM, 11)
     ui.big_note.position = Vector2(610, 746)
     ui.big_note.visible = false
@@ -1143,9 +1191,15 @@ func build_ui() -> void:
     root.add_child(ui.sparks)
 
 
-# ------------------------------------------------------------------ charts (G)
+# ------------------------------------------------------------------ chart mode (C)
 func toggle_charts() -> void:
-    ui.charts_panel.visible = not ui.charts_panel.visible
+    var on: bool = not ui.charts_panel.visible
+    if on and brain_mode:
+        toggle_brain_mode()
+    ui.charts_panel.visible = on
+    ui.chart_side.visible = on
+    ui.left.visible = not on
+    ui.right.visible = not on
     ui.charts.queue_redraw()
 
 
@@ -1215,6 +1269,16 @@ func draw_charts() -> void:
             c.draw_rect(Rect2(150, y + 3, bw, bh - 6), Color(REGION_COL[r]))
         chart_text(c, Vector2(half, y + 11), "%.2f%%" % (region_rate[r] * 100), INK, 11, true)
         row += 1
+    # under the regions: what it senses, last 10 s, one shared Hz scale
+    var sy := by + 12 + row * bh + 18
+    chart_text(c, Vector2(0, sy), "SENSES   receptor firing, last 10 s, 0-%d Hz" % int(SENSE_MAX))
+    var sh := minf(22.0, (c.size.y - sy - 12) / maxf(1.0, sense_names.size()))
+    for k in range(sense_names.size()):
+        var y := sy + 8 + k * sh
+        var now := float(sense_hist[k][-1]) if sense_hist[k].size() > 0 else 0.0
+        chart_text(c, Vector2(0, y + sh - 6), sense_names[k], INK if now > 0 else DIM)
+        sparkline(c, Rect2(150, y + 2, half - 210, sh - 6), sense_hist[k], CMD_N, SENSE_MAX, Color(CAT[6]))
+        chart_text(c, Vector2(half, y + sh - 6), "%d Hz" % int(now), INK if now > 0 else DIM, 11, true)
     # bottom right: whole-brain raster, last 10 s; rows = every neuron, grouped by region; newest on the right
     chart_text(c, Vector2(col2, by), "WHOLE BRAIN   all 138,639 neurons by region, last 10 s")
     var rr := Rect2(col2, by + 12, half, c.size.y - by - 14)
@@ -1399,6 +1463,8 @@ func build_stim(groups: Array, drugs: Array, lesions: Array) -> void:
 
 
 func toggle_brain_mode() -> void:
+    if not brain_mode and ui.charts_panel.visible:
+        toggle_charts()
     brain_mode = not brain_mode
     ui.big_brain.visible = brain_mode
     ui.big_note.visible = brain_mode
@@ -1470,10 +1536,11 @@ func update_ui(m: Dictionary) -> void:
             ms += "[color=%s]○  %s   %d[/color]\n[color=#5c5c64]    %s[/color]\n" % [DIM, row[1], int(row[3]), row[2]]
     ui.missions.text = ms
     var mem := ""
-    for odor in ["fruity", "musty"]:
-        var v := float(m["values"].get(odor, 0.0))
+    for odor in [["fruity", "fruity"], ["musty", "musty"], ["vinegar", "vinegar"], ["cva", "male cVA"]]:
+        var v := float(m["values"].get(odor[0], 0.0))
         var meaning := "means food" if v >= 0.12 else ("means pain" if v <= -0.12 else "nothing yet")
-        mem += "%s smell   [color=%s]%+d%%  %s[/color]\n" % [odor, "#ffffff" if absf(v) >= 0.12 else DIM, int(v * 100), meaning]
+        mem += "%s smell   [color=%s]%+d%%  %s[/color]\n" % [odor[1], "#ffffff" if absf(v) >= 0.12 else DIM, int(v * 100), meaning]
+    mem += "[color=%s]CO2 and mould (geosmin) are hard-wired: they never reach its mushroom body[/color]\n" % DIM
     var teach: Array = m["teach"]
     mem += "[color=%s]teaching: %s[/color]" % [DIM, "reward dopamine" if teach[0] > 0 else ("punishment dopamine" if teach[1] > 0 else "none")]
     ui.memory.text = mem
@@ -1552,6 +1619,7 @@ func run_test(delta: float) -> void:
     if "heatlamp" in OS.get_cmdline_user_args() and test_t - delta < 1.5 and test_t >= 1.5 and not st.is_empty():
         send({"cmd": "place", "kind": "heat", "x": int(st["fly"][0]) + 3, "y": int(st["fly"][1]) - 2})
         send({"cmd": "place", "kind": "cold", "x": int(st["fly"][0]) - 4, "y": int(st["fly"][1]) + 2})
+        send({"cmd": "place", "kind": "vinegar", "x": int(st["fly"][0]) - 2, "y": int(st["fly"][1]) - 3})
     for s in steps:
         if test_t - delta < s[0] and test_t >= s[0]:
             send(s[1])

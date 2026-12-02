@@ -45,6 +45,17 @@ neuron (RUN), pleasure, pain, frustration, hunger and sleep need, followed by a 
 sentence about why. On the right are the live brain, the firing rates of the command neurons that
 drive its body, and the missions.
 
+### The fly's body
+
+![Close-up: the fly walks to sugar on six jointed legs in a tripod gait and reaches out its proboscis to feed](docs/fly-walking.gif)
+
+Each leg has a coxa, femur, tibia and tarsus. Its feet plant on the floor and step in an
+alternating tripod (front and hind legs of one side with the middle leg of the other), the gait
+real flies use, with longer, faster steps at speed. Its wings fold flat over its back and beat
+when it jumps. The male stretches one wing out to sing, and his tail end is dark, as in real
+males. It reaches out its proboscis to feed, and when it stands still for a while it grooms,
+rubbing its front legs together.
+
 ### Brain mode (B)
 
 ![Brain mode: drugs and lesions on the left, a sensory neuron inspected and recorded on the right](docs/brain-mode.png)
@@ -177,9 +188,10 @@ of the brain alone, which is how the GIF above was made; `-- test chartclip shot
   could still reach threshold. Quiet neurons sleep and are fast-forwarded exactly when input arrives.
   That makes it 50-100x faster than Brian2 for everyday stimuli, fast enough for real time.
   `python fastbrain.py` checks it against Brian2.
-- **The body is simple on purpose.** The connectome is the brain only, so walking, eating and jumping
-  are triggered by the brain's real command neurons: MN9 (eat), the giant fiber DNp01 (escape), MDN
-  (backward), DNp09 (forward) and DNa02 (steer).
+- **The body is animated, not simulated.** The connectome is the brain only, so walking, eating and
+  jumping are triggered by the brain's real command neurons: MN9 (eat), the giant fiber DNp01
+  (escape), MDN (backward), DNp09 (forward) and DNa02 (steer). The legs and wings are animation on
+  top of that (inverse kinematics and a tripod gait), not a physics model of the fly's body.
 
 ## The science, and its limits
 

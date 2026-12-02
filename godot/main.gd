@@ -36,15 +36,12 @@ var look_yaw := 0.0
 var look_pitch := 0.0
 var arena: Node3D
 var fly: Node3D
-var parts := {}
-var legs := []
-var wings := []
+var fly_rig := {}
+var male_rig := {}
 var sun: DirectionalLight3D
 var world_env: Environment
 var male: Node3D
-var male_wing: Node3D
 var hop := 0.0
-var walk_phase := 0.0
 var last_fly := Vector2(-1, -1)
 var nodes := {}          # "kind:x:y" -> Node3D for items, glass and rocks
 var shadow_disc: MeshInstance3D
@@ -114,12 +111,13 @@ func _ready() -> void:
         if a.begins_with("port="):
             PORT = int(a.substr(5))
     build_world()
-    build_fly()
-    male = fly.duplicate()                                   # the courting male: smaller, same build
+    fly_rig = build_rig(false)
+    fly = fly_rig.root
+    fly.scale = Vector3.ONE * 1.35
+    male_rig = build_rig(true)                               # the courting male: smaller, dark tail end
+    male = male_rig.root
     male.scale = Vector3.ONE * 1.15
     male.visible = false
-    add_child(male)
-    male_wing = male.get_child(fly.get_children().find(wings[1][0]))
     build_threat()
     build_ui()
     tcp.connect_to_host(HOST, PORT)
@@ -307,79 +305,273 @@ func build_arena() -> void:
 
 
 # ------------------------------------------------------------------ the fly
-func build_fly() -> void:
-    fly = Node3D.new()
-    fly.scale = Vector3.ONE * 1.35
-    add_child(fly)
-    var shell := mat("#17171b", 0.32, 0.25)
-    var shell2 := mat("#26262c", 0.4, 0.2)
-    var thorax := mesh_node(sphere(0.19), shell)
+# ------------------------------------------------------------------ the fly's body: jointed legs that plant and step, real wings
+# A rig is a Dictionary: root (Node3D), legs, wings, prob, blob, vel, still, ... Built in the fly's own frame:
+# +x forward (head), +y up, +z its right. Feet are planted in world space and step in an alternating tripod
+# (front and hind legs of one side with the middle leg of the other), the gait real flies use.
+const LEG_HIP := [Vector3(0.13, 0.26, 0.06), Vector3(0.03, 0.25, 0.07), Vector3(-0.07, 0.25, 0.06)]   # front, middle, hind
+const LEG_REST := [Vector3(0.36, 0.0, 0.23), Vector3(0.04, 0.0, 0.36), Vector3(-0.3, 0.0, 0.29)]    # where each foot stands
+const FEMUR := [0.16, 0.17, 0.19]
+const TIBIA := [0.15, 0.16, 0.19]
+const TARSUS := 0.17
+const SWING_T := 0.075        # seconds a foot spends in the air per step
+const WING_OUTLINE := [Vector2(0, 0), Vector2(-0.05, 0.05), Vector2(-0.15, 0.09), Vector2(-0.3, 0.11), Vector2(-0.45, 0.11),
+    Vector2(-0.56, 0.09), Vector2(-0.62, 0.045), Vector2(-0.635, 0.0), Vector2(-0.62, -0.05), Vector2(-0.55, -0.1),
+    Vector2(-0.42, -0.14), Vector2(-0.28, -0.15), Vector2(-0.16, -0.12), Vector2(-0.07, -0.06), Vector2(-0.02, -0.018)]
+const WING_VEINS := [[Vector2(0, 0), Vector2(-0.56, 0.09)], [Vector2(0, 0), Vector2(-0.635, 0.0)],
+    [Vector2(-0.02, -0.01), Vector2(-0.6, -0.06)], [Vector2(-0.04, -0.02), Vector2(-0.5, -0.115)],
+    [Vector2(-0.3, 0.012), Vector2(-0.3, -0.035)], [Vector2(-0.42, -0.045), Vector2(-0.4, -0.095)]]
+
+
+func place_seg(n: Node3D, a: Vector3, b: Vector3) -> void:
+    # stretch a unit-height cylinder from a to b (both in its parent's frame)
+    var v := b - a
+    var l := v.length()
+    if l < 0.0001:
+        return
+    var y := v / l
+    var x := y.cross(Vector3.UP if absf(y.y) < 0.95 else Vector3.RIGHT).normalized()
+    n.transform = Transform3D(Basis(x, y * l, x.cross(y)), (a + b) * 0.5)
+
+
+func build_rig(is_male: bool) -> Dictionary:
+    var root := Node3D.new()
+    add_child(root)
+    var r := {"root": root, "legs": [], "wings": [], "vel": Vector3.ZERO, "still": 0.0, "last_group": 1,
+              "grooming": false, "prob_out": 0.0, "fresh": true}
+    var tan_m := mat("#9a7b52", 0.62, 0.0)
+    var tan2 := mat("#86683f", 0.65, 0.0)
+    var band := mat("#5e452b", 0.62, 0.0)
+    var dark := mat("#15110d", 0.4, 0.05)
+    var leg_m := mat("#7a5f3e", 0.5)
+    var bristle := mat("#1a140f", 0.6)
+    var thorax := mesh_node(sphere(0.19), tan_m)
     thorax.scale = Vector3(1.25, 0.95, 1.0)
     thorax.position = Vector3(0.02, 0.33, 0)
-    fly.add_child(thorax)
-    parts.body = thorax
-    var head := mesh_node(sphere(0.12), shell)
+    root.add_child(thorax)
+    var scut := mesh_node(sphere(0.07), tan2)                # scutellum, the bump behind the thorax
+    scut.scale = Vector3(1.2, 0.6, 1.3)
+    scut.position = Vector3(-0.16, 0.45, 0)
+    root.add_child(scut)
+    for k in range(8):                                       # the big bristles on its back
+        var bz := (0.05 + 0.03 * (k % 2)) * (1 if k < 4 else -1)
+        var bx := -0.12 + 0.08 * float(k % 4)
+        var b := mesh_node(cyl(0.001, 0.0025, 1.0), bristle)
+        root.add_child(b)
+        place_seg(b, Vector3(bx, 0.49, bz), Vector3(bx - 0.07, 0.52, bz * 1.3))
+    var head := mesh_node(sphere(0.12), tan_m)
     head.scale = Vector3(0.8, 0.9, 1.15)
     head.position = Vector3(0.28, 0.35, 0)
-    fly.add_child(head)
+    root.add_child(head)
+    var eye_m := mat("#8a1616", 0.9, 0.0)                   # red compound eyes, velvety
     for side in [-1, 1]:
-        var eye := mesh_node(sphere(0.085), mat("#33181c", 0.25, 0.1))
-        eye.scale = Vector3(0.95, 1.1, 0.8)
-        eye.position = Vector3(0.3, 0.37, 0.085 * side)
-        fly.add_child(eye)
-        var ant := mesh_node(cyl(0.006, 0.01, 0.14), shell2)
-        ant.position = Vector3(0.39, 0.42, 0.03 * side)
-        ant.rotation = Vector3(0.35 * side, 0, -0.9)
-        fly.add_child(ant)
-    var segs := [[-0.17, 0.155, shell2], [-0.29, 0.15, shell], [-0.4, 0.13, shell2], [-0.5, 0.105, shell], [-0.58, 0.075, shell2]]
-    for sg in segs:
-        var s := mesh_node(sphere(sg[1]), sg[2])
+        var eye := mesh_node(sphere(0.08), eye_m)
+        eye.scale = Vector3(0.85, 1.1, 0.6)
+        eye.position = Vector3(0.29, 0.37, 0.07 * side)
+        root.add_child(eye)
+        var ant := mesh_node(cyl(0.008, 0.012, 1.0), tan2)
+        root.add_child(ant)
+        place_seg(ant, Vector3(0.37, 0.4, 0.03 * side), Vector3(0.41, 0.45, 0.05 * side))
+        var arista := mesh_node(cyl(0.002, 0.003, 1.0), bristle)   # the feathery arista
+        root.add_child(arista)
+        place_seg(arista, Vector3(0.41, 0.45, 0.05 * side), Vector3(0.48, 0.52, 0.1 * side))
+    # abdomen: tan_m segments with dark bands; a male's tail end is solid black
+    var segs := [[-0.17, 0.155], [-0.29, 0.15], [-0.4, 0.13], [-0.5, 0.105], [-0.58, 0.075]]
+    if is_male:
+        segs = [[-0.17, 0.15], [-0.28, 0.14], [-0.38, 0.12], [-0.46, 0.095]]
+    for k in range(segs.size()):
+        var m: StandardMaterial3D = tan_m if k % 2 == 0 else band
+        if is_male and k >= segs.size() - 2:
+            m = dark
+        var s := mesh_node(sphere(segs[k][1]), m)
         s.scale = Vector3(0.9, 0.85, 1.0)
-        s.position = Vector3(sg[0], 0.32 - (0.0 - sg[0]) * 0.06, 0)
-        fly.add_child(s)
-    var wing_m := mat("#d8e4ee", 0.15, 0.0, 0.16)
-    var vein_m := mat("#ffffff", 0.3, 0.0, 0.35, 0.0, true)
+        s.position = Vector3(segs[k][0], 0.32 + segs[k][0] * 0.06, 0)
+        root.add_child(s)
+    # wings: a real Drosophila wing outline with its veins, hinged on the thorax
+    var st_ := SurfaceTool.new()
+    st_.begin(Mesh.PRIMITIVE_TRIANGLES)
+    var c := Vector3(-0.32, 0, -0.01)
+    for k in range(WING_OUTLINE.size()):
+        var p0: Vector2 = WING_OUTLINE[k]
+        var p1: Vector2 = WING_OUTLINE[(k + 1) % WING_OUTLINE.size()]
+        for v in [c, Vector3(p0.x, 0, p0.y), Vector3(p1.x, 0, p1.y)]:
+            st_.set_normal(Vector3.UP)
+            st_.add_vertex(v)
+    var wing_mesh := st_.commit()
+    var wing_m := mat("#dfe8ef", 0.1, 0.0, 0.2)
+    var vein_m := mat("#6b5a48", 0.5, 0.0, 0.55)
     for side in [-1, 1]:
         var pivot := Node3D.new()
-        pivot.position = Vector3(0.0, 0.47, 0.06 * side)
-        var wing := mesh_node(sphere(0.5, 24), wing_m)
-        wing.scale = Vector3(0.62, 0.01, 0.2)
-        wing.position = Vector3(-0.3, 0, 0.08 * side)
-        wing.rotation.y = 0.28 * side
-        pivot.add_child(wing)
-        for vz in [-0.03, 0.03]:
-            var vein := mesh_node(box(Vector3(0.52, 0.004, 0.006)), vein_m)
-            vein.position = Vector3(-0.3, 0.004, 0.08 * side + vz)
-            vein.rotation.y = 0.28 * side
-            pivot.add_child(vein)
-        fly.add_child(pivot)
-        wings.append([pivot, side])
-    var leg_x := [0.13, 0.02, -0.09]
+        pivot.position = Vector3(0.0, 0.47, 0.05 * side)
+        var blade := Node3D.new()
+        blade.scale = Vector3(1, 1, side)                   # the left wing is the right one mirrored
+        pivot.add_child(blade)
+        blade.add_child(mesh_node(wing_mesh, wing_m))
+        for vn in WING_VEINS:
+            var vseg := mesh_node(cyl(0.0035, 0.0035, 1.0), vein_m)
+            blade.add_child(vseg)
+            place_seg(vseg, Vector3(vn[0].x, 0.002, vn[0].y), Vector3(vn[1].x, 0.002, vn[1].y))
+        root.add_child(pivot)
+        r.wings.append({"pivot": pivot, "side": float(side)})
+    # legs: coxa, femur, tibia, tarsus, with ball joints at knee and ankle
     for i in range(3):
         for side in [-1, 1]:
-            var pivot := Node3D.new()
-            pivot.position = Vector3(leg_x[i], 0.27, 0.1 * side)
-            var femur := mesh_node(cyl(0.012, 0.016, 0.22), shell)
-            femur.position = Vector3(0, 0.03, 0.09 * side)
-            femur.rotation.x = -1.15 * side
-            pivot.add_child(femur)
-            var tibia := mesh_node(cyl(0.008, 0.011, 0.3), shell2)
-            tibia.position = Vector3(0, -0.12, 0.22 * side)
-            tibia.rotation.x = -0.35 * side
-            pivot.add_child(tibia)
-            fly.add_child(pivot)
-            legs.append([pivot, side, i])
-    var prob := mesh_node(cyl(0.012, 0.02, 0.2), mat("#3a3a42", 0.4))
-    prob.position = Vector3(0.37, 0.23, 0)
-    prob.rotation.z = 0.85
-    prob.visible = false
-    fly.add_child(prob)
-    parts.prob = prob
+            var L := {"i": i, "side": float(side), "group": (i + (1 if side > 0 else 0)) % 2,
+                      "hip": Vector3(LEG_HIP[i].x, LEG_HIP[i].y, LEG_HIP[i].z * side),
+                      "rest": Vector3(LEG_REST[i].x, 0.0, LEG_REST[i].z * side),
+                      "plant": Vector3.ZERO, "from": Vector3.ZERO, "want": Vector3.ZERO, "t": -1.0, "err": 0.0,
+                      "foot": Vector3.ZERO, "parts": []}
+            for spec in [[0.026, 0.032], [0.022, 0.028], [0.013, 0.017], [0.007, 0.01]]:
+                var n := mesh_node(cyl(spec[0], spec[1], 1.0), leg_m)
+                root.add_child(n)
+                L.parts.append(n)
+            for jr in [0.025, 0.015]:
+                var ball := mesh_node(sphere(jr, 10), leg_m)
+                root.add_child(ball)
+                L.parts.append(ball)
+            r.legs.append(L)
+    var prob := mesh_node(cyl(0.014, 0.02, 1.0), tan2)      # proboscis, folded away until it feeds
+    root.add_child(prob)
+    r.prob = prob
     var blob := mesh_node(cyl(0.45, 0.45, 0.005), mat("#000000", 1.0, 0.0, 0.45, 0.0, true))
     blob.scale = Vector3(1.4, 1, 0.8)
     blob.position.y = 0.01
-    fly.add_child(blob)
-    parts.blob = blob
+    root.add_child(blob)
+    r.blob = blob
+    return r
+
+
+func pose_leg(L: Dictionary, foot: Vector3) -> void:
+    # two-bone IK in the rig's frame: femur and tibia reach the ankle, knee bends up and out, tarsus lies on the floor
+    var side: float = L.side
+    var hip: Vector3 = L.hip
+    var coxa_end := hip + Vector3(0.0, -0.05, 0.03 * side)
+    var out := Vector3(foot.x - coxa_end.x, 0.0, foot.z - coxa_end.z)
+    out = out.normalized() if out.length() > 0.001 else Vector3(0, 0, side)
+    var ankle := foot - out * TARSUS * 0.9 + Vector3(0, TARSUS * 0.44, 0)
+    var l1: float = FEMUR[L.i]
+    var l2: float = TIBIA[L.i]
+    var d := ankle - coxa_end
+    var dl := clampf(d.length(), absf(l1 - l2) + 0.01, l1 + l2 - 0.005)
+    var u := d.normalized()
+    var a := (l1 * l1 - l2 * l2 + dl * dl) / (2.0 * dl)
+    var h := sqrt(maxf(0.0, l1 * l1 - a * a))
+    var pole := Vector3.UP + out * 0.8                        # knees up and out to the side
+    var n := (pole - u * pole.dot(u)).normalized()
+    var knee := coxa_end + u * a + n * h
+    var ank := coxa_end + u * dl                              # out of reach: the foot follows the stretched leg
+    var p: Array = L.parts
+    place_seg(p[0], hip, coxa_end)
+    place_seg(p[1], coxa_end, knee)
+    place_seg(p[2], knee, ank)
+    place_seg(p[3], ank, ank + (foot - ankle))
+    p[4].position = knee
+    p[5].position = ank
+
+
+func drive_rig(r: Dictionary, target: Vector3, yaw: float, lift: float, groom: bool, delta: float) -> void:
+    # glide toward where the brain put it (no grid hops), turn smoothly, then move the feet
+    var root: Node3D = r.root
+    var flat := Vector3(root.position.x, 0.0, root.position.z)
+    if r.fresh or (target - flat).length() > 8.0:
+        flat = target                                         # appears, or was teleported by a new scene
+        r.fresh = true
+    var want_v := (target - flat) * 7.0
+    if want_v.length() > 16.0:
+        want_v = want_v.normalized() * 16.0
+    r.vel = (r.vel as Vector3).lerp(want_v, clampf(delta * 10.0, 0.0, 1.0))
+    flat += (r.vel as Vector3) * delta
+    var bob := 0.0
+    for L in r.legs:
+        if L.t >= 0.0:
+            bob = 0.012                                       # the body rises a little as a tripod swings
+    root.position = Vector3(flat.x, lift + bob, flat.z)
+    root.rotation.y = lerp_angle(root.rotation.y, yaw, clampf(delta * 7.0, 0.0, 1.0))
+    r.still = 0.0 if (r.vel as Vector3).length() > 0.3 else float(r.still) + delta
+    var airborne := lift > 0.05
+    var stride := clampf((r.vel as Vector3).length() * 0.09, 0.18, 0.55)
+    var swinging := false
+    var need := [0.0, 0.0]
+    for L in r.legs:
+        var w: Vector3 = root.to_global(L.rest)
+        w.y = 0.0
+        L.want = w + (r.vel as Vector3) * 0.06                # step a little ahead of where it is going
+        if r.fresh:
+            L.plant = L.want
+            L.t = -1.0
+        L.err = (L.plant as Vector3).distance_to(L.want)
+        if L.t >= 0.0:
+            swinging = true
+        else:
+            need[L.group] = maxf(need[L.group], L.err)
+    r.fresh = false
+    if not airborne and not swinging:
+        var g := -1
+        if need[0] > stride and need[1] > stride:
+            g = 1 - int(r.last_group)
+        elif need[0] > stride:
+            g = 0
+        elif need[1] > stride:
+            g = 1
+        elif float(r.still) > 0.25 and maxf(need[0], need[1]) > 0.06:
+            g = 0 if need[0] >= need[1] else 1                 # stopped: shuffle the feet back into a neat stance
+        if g >= 0:
+            r.last_group = g
+            for L in r.legs:
+                if L.group == g and L.err > 0.03:
+                    L.from = L.plant
+                    L.t = 0.0
+    for L in r.legs:
+        var foot_w: Vector3
+        if airborne:
+            foot_w = root.to_global(L.rest * 0.5 + Vector3(0, 0.14, 0))   # legs tucked in during a jump
+            L.plant = L.want
+            L.t = -1.0
+        elif L.t >= 0.0:
+            L.t += delta / SWING_T
+            var k := minf(L.t, 1.0)
+            foot_w = (L.from as Vector3).lerp(L.want, k) + Vector3(0, sin(k * PI) * 0.12, 0)
+            if L.t >= 1.0:
+                L.plant = L.want
+                L.t = -1.0
+        else:
+            foot_w = L.plant
+        var foot := root.to_local(foot_w)
+        if L.i == 0 and groom:                                 # grooming: the front legs rub together in front of its head
+            var tt := Time.get_ticks_msec() * 0.016
+            foot = Vector3(0.4 + 0.03 * sin(tt + L.side), 0.2 + 0.025 * sin(tt * 1.3), 0.035 * L.side)
+            L.plant = L.want
+            L.t = -1.0
+        elif L.i == 0 and r.grooming:                          # done grooming: step the front feet back down
+            L.from = root.to_global(Vector3(0.4, 0.2, 0.035 * L.side))
+            L.t = 0.0
+        pose_leg(L, foot)
+    r.grooming = groom
+
+
+func pose_wings(r: Dictionary, mode: String, delta: float) -> void:
+    # rest: folded flat over the back, tips just overlapping; flap: spread and beating; sing: one wing out, vibrating
+    var ms := Time.get_ticks_msec()
+    for w in r.wings:
+        var pv: Node3D = w.pivot
+        var side: float = w.side
+        var goal := Vector3(0.0, -0.06 * side, 0.08)
+        if mode == "flap":
+            var s := sin(ms * 0.09)
+            pv.rotation = Vector3(0.3 * s * side, side * (0.95 + 0.55 * s), -0.15)
+            continue
+        if mode == "sing" and side > 0:
+            goal = Vector3(0.0, 1.45 + 0.05 * sin(ms * 0.25), 0.0)
+        pv.rotation = pv.rotation.lerp(goal, clampf(delta * 12.0, 0.0, 1.0))
+
+
+func pose_prob(r: Dictionary, out: bool, delta: float) -> void:
+    r.prob_out = lerpf(r.prob_out, 1.0 if out else 0.0, clampf(delta * 10.0, 0.0, 1.0))
+    var k: float = r.prob_out
+    if out:
+        k *= 1.0 + 0.12 * sin(Time.get_ticks_msec() * 0.02)   # pumping while it feeds
+    var base := Vector3(0.3, 0.26, 0.0)
+    place_seg(r.prob, base, base + Vector3(0.03 + 0.08 * k, -0.04 - 0.16 * k, 0.0))
 
 
 func build_threat() -> void:
@@ -566,44 +758,32 @@ func make_thing(key: String, v: Array) -> Node3D:
 func animate(delta: float) -> void:
     if not st.is_empty():
         var f: Array = st["fly"]
-        var target := cell_pos(f[0], f[1])
         var dir: Vector2 = DIRS[int(st["heading"])]
-        var yaw := -atan2(dir.y, dir.x)
-        var moving := fly.position.distance_to(Vector3(target.x, fly.position.y, target.z)) > 0.03
         if Vector2(f[0], f[1]).distance_to(last_fly) > 3.0:
             hop = max(hop, 0.6)
         last_fly = Vector2(f[0], f[1])
-        var p := fly.position.lerp(target, clampf(delta * 8.0, 0.0, 1.0))
         hop = max(0.0, hop - delta * 1.6)
-        p.y = sin(hop * PI) * 2.2 if hop > 0.0 else 0.0
-        if st["asleep"]:
-            p.y -= 0.07                                        # resting low on its legs
-        fly.position = p
-        fly.rotation.y = lerp_angle(fly.rotation.y, yaw, clampf(delta * 9.0, 0.0, 1.0))
-        if moving:
-            walk_phase += delta * 24.0
-        for l in legs:
-            var tri := 1.0 if (l[2] + (1 if l[1] > 0 else 0)) % 2 == 0 else -1.0
-            l[0].rotation.y = sin(walk_phase) * 0.4 * tri if moving else lerpf(l[0].rotation.y, 0.0, delta * 8.0)
-            l[0].rotation.x = max(0.0, sin(walk_phase + 1.57)) * 0.15 * tri * l[1] if moving else 0.0
+        var lift := sin(hop * PI) * 2.2 if hop > 0.0 else (-0.07 if st["asleep"] else 0.0)   # asleep: resting low
+        var flutter: bool = float(st["shadow"]) >= 0.0 or int(st["escaped"]) > 0 or hop > 0.0
+        var groom: bool = float(fly_rig.still) > 2.0 and not (st["eating"] or st["probing"] or st["asleep"] or flutter)
+        drive_rig(fly_rig, cell_pos(f[0], f[1]), -atan2(dir.y, dir.x), lift, groom, delta)
+        pose_wings(fly_rig, "flap" if flutter else "rest", delta)
+        pose_prob(fly_rig, st["eating"] or st["probing"], delta)
+        fly_rig.blob.visible = hop <= 0.0
         var hh := float(st["clock"])                        # lights fade at dusk and come up at dawn
         var light := clampf(minf(hh - 5.5, 20.5 - hh), 0.0, 1.0)
         sun.light_energy = lerpf(0.18, 1.25, light)
         world_env.ambient_light_energy = lerpf(0.1, 0.45, light)
         var mv: Array = st["male"]
-        male.visible = not mv.is_empty()
-        if male.visible:
-            male.position = male.position.lerp(cell_pos(mv[0], mv[1]), clampf(delta * 6.0, 0.0, 1.0))
+        if mv.is_empty():
+            male.visible = false
+            male_rig.fresh = true
+        else:
+            male.visible = true
             var md: Vector2 = DIRS[int(mv[2])]
-            male.rotation.y = lerp_angle(male.rotation.y, -atan2(md.y, md.x), clampf(delta * 8.0, 0.0, 1.0))
-            male_wing.rotation.y = (-1.3 + sin(Time.get_ticks_msec() * 0.25) * 0.06) if mv[3] else 0.0
-        var flutter: bool = float(st["shadow"]) >= 0.0 or int(st["escaped"]) > 0 or hop > 0.0
-        for wg in wings:
-            wg[0].rotation.x = (sin(Time.get_ticks_msec() * 0.08) * 0.7 * wg[1]) if flutter else 0.08 * wg[1]
-        parts.prob.visible = st["eating"] or st["probing"]
-        if st["eating"]:
-            parts.prob.scale.y = 1.0 + 0.25 * sin(Time.get_ticks_msec() * 0.02)
-        parts.blob.visible = hop <= 0.0
+            drive_rig(male_rig, cell_pos(mv[0], mv[1]), -atan2(md.y, md.x), 0.0, false, delta)
+            pose_wings(male_rig, "sing" if mv[3] else "rest", delta)
+            pose_prob(male_rig, false, delta)
         var loom := float(st["shadow"])
         shadow_disc.visible = loom >= 0.0
         bird.visible = loom >= 0.0
@@ -1582,6 +1762,20 @@ func run_test(delta: float) -> void:
         if test_t >= 13.0:
             get_tree().quit()
         return
+    if "flyclip" in OS.get_cmdline_user_args():     # close-up frames of the fly walking to sugar, eating, then escaping
+        cam_dist = 7.0
+        cam_pitch = 0.35
+        cam_yaw += delta * 0.15                     # a slow orbit, to see the legs from every side
+        if test_t - delta < 0.5 and test_t >= 0.5:
+            send({"cmd": "place", "kind": "sugar", "x": int(st["fly"][0]) + 4, "y": int(st["fly"][1])})
+        if test_t - delta < 7.0 and test_t >= 7.0:
+            send({"cmd": "action", "name": "scare"})
+        var f := int((test_t - 0.5) / 0.05)
+        if test_t >= 0.5 and f != int((test_t - delta - 0.5) / 0.05) and test_shots.size() > 0:
+            get_viewport().get_texture().get_image().save_png("%s/f%03d.png" % [test_shots[0], f])
+        if test_t >= 10.0:
+            get_tree().quit()
+        return
     if "chartclip" in OS.get_cmdline_user_args():   # frames of chart mode: sugar, then a scare, then the male
         if test_t - delta < 0.5 and test_t >= 0.5:
             toggle_charts()
@@ -1632,6 +1826,9 @@ func run_test(delta: float) -> void:
                 get_viewport().get_texture().get_image().save_png(test_shots[0])
             get_tree().quit()
         return
+    if "close" in OS.get_cmdline_user_args():          # a low close-up on the fly, to see its legs and wings
+        cam_dist = 6.0
+        cam_pitch = 0.3
     var steps := [[1.0, {"cmd": "action", "name": "sugar"}], [9.0, {"cmd": "action", "name": "scare"}]]
     if "charts" in OS.get_cmdline_user_args() and test_t - delta < 0.5 and test_t >= 0.5:
         toggle_charts()

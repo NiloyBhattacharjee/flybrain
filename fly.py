@@ -7,6 +7,7 @@ The brain is the FlyWire v783 connectome as a spiking model (Shiu et al. 2024), 
 import sys
 
 from textual.app import App, ComposeResult
+from textual.filter import Monochrome
 from textual.containers import Vertical
 from textual.screen import Screen
 from textual import on, work
@@ -57,82 +58,52 @@ class Loading(Screen):
 
 class FlyApp(App):
     TITLE = 'Fly Brain Lab'
-    CSS = f"""
-    Screen {{ background: #0b1026; color: {BONE}; }}
-    Loading {{ align: center middle; background: #0b1026; }}
-    #introbox {{ width: 96; height: auto; padding: 1 3; border: heavy #00e5ff; background: #121a3d; }}
-    #logo {{ content-align: center middle; width: 100%; margin-bottom: 1; }}
-    #intro {{ margin-bottom: 1; }}
-    #spin {{ height: 1; color: #ff3df2; }}
-    #status {{ content-align: center middle; width: 100%; }}
-    #start {{ width: 100%; margin-top: 1; background: #2ee86b; color: #001a08; border: tall #2ee86b; text-style: bold; }}
-    #start:hover {{ background: #00e5ff; border: tall #00e5ff; }}
-    #start:disabled {{ background: #1c2550; color: {DIM}; border: tall #2a3670; }}
+    CSS = """
+    Screen { background: #000000; color: #e8e8e8; }
+    Loading { align: center middle; background: #000000; }
+    #introbox { width: 96; height: auto; padding: 1 3; border: round #5a5a5a; background: #000000; }
+    #logo { content-align: center middle; width: 100%; margin-bottom: 1; }
+    #intro { margin-bottom: 1; }
+    #spin { height: 1; color: #ffffff; }
+    #status { content-align: center middle; width: 100%; }
+    #start { width: 100%; margin-top: 1; background: #ffffff; color: #000000; border: none; text-style: bold; }
+    #start:hover { background: #bdbdbd; }
+    #start:disabled { background: #1a1a1a; color: #6a6a6a; }
 
-    #top {{ height: 3; background: #1a1250; border-bottom: heavy #ff3df2; padding: 0 1; }}
-    #brand {{ width: 1fr; height: 3; content-align: left middle; padding: 0 1; }}
-    #clock {{ width: auto; height: 3; content-align: right middle; padding: 0 2; }}
-    #pause {{ height: 1; margin-top: 1; border: none; min-width: 10; background: #ffd60a; color: #1a1500; text-style: bold; }}
-    #main {{ height: 1fr; }}
-    #left {{ width: 38; background: #121a3d; border-right: heavy #3d8bff; padding: 1 1; }}
-    .eyebrow {{ color: #00e5ff; margin: 1 0 1 1; text-style: bold; }}
-    .act {{ width: 100%; height: 1; border: none; margin-bottom: 1; content-align: left middle; padding: 0 1; text-style: bold; }}
-    .act:hover {{ background: #ffffff; color: #0b1026; }}
-    .tools {{ height: 2; }}
-    .tool {{ width: 1fr; min-width: 4; height: 1; border: none; margin-right: 1; text-style: bold; }}
-    .tool.picked {{ background: #ffffff; color: #0b1026; text-style: bold reverse; }}
-    #a_sugar {{ background: #ff8c1a; color: #1a0b00; }}
-    #a_salt {{ background: #ffd60a; color: #1a1500; }}
-    #a_water {{ background: #3d8bff; color: #ffffff; }}
-    #a_bitter {{ background: #ff3b3b; color: #ffffff; }}
-    #a_scare {{ background: #9b5cff; color: #ffffff; }}
-    #a_keep {{ background: #ff3df2; color: #1a0018; }}
-    #a_mouth {{ background: #00e5ff; color: #00181c; }}
-    #a_glass {{ background: #00c2a8; color: #001a16; }}
-    #a_take {{ background: #2ee86b; color: #001a08; }}
-    #s_roam {{ background: #2ee86b; color: #001a08; }}
-    #s_obstacles {{ background: #ff8c1a; color: #1a0b00; }}
-    #s_pain {{ background: #ff3b3b; color: #ffffff; }}
-    #s_threat {{ background: #9b5cff; color: #ffffff; }}
-    #s_maze {{ background: #00e5ff; color: #00181c; }}
-    #s_feast {{ background: #ffd60a; color: #1a1500; }}
-    #s_frustrate {{ background: #ff8c1a; color: #1a0b00; }}
-    #t_rock {{ background: #8a93c8; color: #0b1026; }}
-    #t_glass {{ background: #00c2a8; color: #001a16; }}
-    #t_sugar {{ background: #ff8c1a; color: #1a0b00; }}
-    #t_bitter {{ background: #ff3b3b; color: #ffffff; }}
-    #t_erase {{ background: #d0d4f0; color: #0b1026; }}
-    #walk {{ background: #3d8bff; color: #ffffff; }}
-    #walk {{ margin-top: 1; }}
-    #speed {{ background: #ffd60a; color: #1a1500; }}
-    #center {{ width: 1fr; background: #0b1026; }}
-    #arena {{ border: heavy #2ee86b; background: #0b1026; }}
-    #decide {{ height: 5; }}
-    .box {{ width: 1fr; height: 5; border: round #2a3670; padding: 0 1; margin-right: 1; background: #121a3d;
-            border-subtitle-color: {DIM}; }}
-    #eat {{ border-title-color: #ff8c1a; }}
-    #run {{ border-title-color: #ff3b3b; }}
-    #joy {{ border-title-color: #ff3df2; }}
-    #hurt {{ border-title-color: #ff2e63; }}
-    #eat.on {{ border: heavy #ff8c1a; background: #3a1f00; }}
-    #run.on {{ border: heavy #ff3b3b; background: #3a0a0a; }}
-    #joy.on {{ border: heavy #ff3df2; background: #3a0036; }}
-    #hurt.on {{ border: heavy #ff2e63; background: #3a0012; }}
-    #frus {{ border-title-color: #ffd60a; }}
-    #frus.on {{ border: heavy #ffd60a; background: #3a3000; }}
-    #why {{ height: 5; padding: 0 2; }}
-    #right {{ width: 56; background: #0f2238; border-left: heavy #ffd60a; padding: 1 1 0 1; }}
-    #signals {{ height: 19; }}
-    #memory {{ height: 5; }}
-    #s_learn {{ background: #2ee86b; color: #001a08; }}
-    #a_forget {{ background: #8a93c8; color: #0b1026; }}
-    #legend {{ height: 2; }}
-    #map {{ border: heavy #9b5cff; background: #070b1c; }}
-    Footer {{ background: #1a1250; }}
-    FooterKey {{ background: #1a1250; color: {BONE}; }}
-    FooterKey .footer-key--key {{ background: #ff3df2; color: #1a0018; text-style: bold; }}
-    FooterKey .footer-key--description {{ background: #1a1250; color: {BONE}; }}
+    #top { height: 3; background: #000000; border-bottom: solid #3a3a3a; padding: 0 1; }
+    #brand { width: 1fr; height: 3; content-align: left middle; padding: 0 1; }
+    #clock { width: auto; height: 3; content-align: right middle; padding: 0 2; }
+    #pause { height: 1; margin-top: 1; border: none; min-width: 10; background: #ffffff; color: #000000; text-style: bold; }
+    #main { height: 1fr; }
+    #left { width: 38; background: #000000; border-right: solid #3a3a3a; padding: 1 1; }
+    .eyebrow { color: #8a8a8a; margin: 1 0 1 1; text-style: bold; }
+    Button { background: #161616; color: #e8e8e8; }
+    .act { width: 100%; height: 1; border: none; margin-bottom: 1; content-align: left middle; padding: 0 1; }
+    .act:hover, .tool:hover { background: #ffffff; color: #000000; }
+    .tools { height: 2; }
+    .tool { width: 1fr; min-width: 4; height: 1; border: none; margin-right: 1; }
+    .tool.picked { background: #ffffff; color: #000000; text-style: bold; }
+    #walk { margin-top: 1; }
+    #center { width: 1fr; background: #000000; }
+    #arena { border: round #3a3a3a; background: #000000; }
+    #decide { height: 5; }
+    .box { width: 1fr; height: 5; border: round #2a2a2a; padding: 0 1; margin-right: 1; background: #000000;
+           border-title-color: #8a8a8a; border-subtitle-color: #5a5a5a; }
+    .box.on { border: heavy #ffffff; border-title-color: #ffffff; background: #141414; }
+    #why { height: 5; padding: 0 2; }
+    #right { width: 56; background: #000000; border-left: solid #3a3a3a; padding: 1 1 0 1; }
+    #signals { height: 19; }
+    #memory { height: 5; }
+    #legend { height: 2; }
+    #map { border: round #3a3a3a; background: #000000; }
+    Footer { background: #000000; }
+    FooterKey { background: #000000; color: #e8e8e8; }
+    FooterKey .footer-key--key { background: #ffffff; color: #000000; text-style: bold; }
+    FooterKey .footer-key--description { background: #000000; color: #8a8a8a; }
     """
+
+    def get_line_filters(self):
+        return [*super().get_line_filters(), Monochrome()]   # black and white: every colour drawn as its brightness
 
     def __init__(self):
         super().__init__()

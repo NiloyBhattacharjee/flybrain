@@ -7,11 +7,12 @@
 138,639 neurons and ~15 million synapses, wired exactly as in the FlyWire connectome of an adult
 *Drosophila*, simulated spike by spike in real time and connected to a fly you can watch.
 
-![The whole brain at real neuron positions: sugar, heat and the moonwalker neurons switched on](docs/brain.png)
+![The whole brain firing as its sugar, bitter and looming-threat neurons are switched on in turn](docs/brain-firing.gif)
 
-*Every dot is a real neuron at its real position. Dim cells are tinted by brain region; firing
-cells glow in their circuit's colour (pink = pleasure, red = pain, orange = senses, green = memory,
-yellow = decisions) and fade, like calcium imaging.*
+*The live brain as its sugar neurons, then its bitter neurons, then its looming-threat detectors
+are switched on (real time). Every dot is a real neuron at its real position. Dim cells are
+tinted by brain region; firing cells glow in their circuit's colour (pink = pleasure, red = pain,
+orange = senses, green = memory, yellow = decisions) and fade, like calcium imaging.*
 
 </div>
 
@@ -147,7 +148,8 @@ about 900 MB of RAM. Tapping works, but the keyboard shortcuts and right-drag do
 
 The game has a test mode that plays itself and saves screenshots
 (`python play3d.py -- test brainmode shot=a.png shot=b.png shot=brain.png`; other modes:
-`heatlamp`, `male`, `charts`, `freecam`).
+`heatlamp`, `male`, `charts`, `freecam`). `-- test brainclip shot=FOLDER` saves 10 frames a second
+of the brain alone, which is how the GIF above was made.
 
 </details>
 

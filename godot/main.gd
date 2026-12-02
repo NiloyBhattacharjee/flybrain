@@ -1492,6 +1492,20 @@ func update_ui(m: Dictionary) -> void:
 # ------------------------------------------------------------------ automated screenshot test
 func run_test(delta: float) -> void:
     test_t += delta
+    if "brainclip" in OS.get_cmdline_user_args():   # frames of the brain alone: sugar, then bitter, then a looming threat
+        var seq := [[1.0, ""], [1.5, "sugar_n"], [5.0, "sugar_n"], [5.0, "bitter_n"], [8.5, "bitter_n"], [8.5, "loom_n"], [12.0, "loom_n"]]
+        for s in seq:
+            if test_t - delta < s[0] and test_t >= s[0]:
+                if s[1] == "":
+                    toggle_brain_mode()
+                else:
+                    send({"cmd": "stim", "name": s[1], "mode": "on"})   # a second "on" turns it off
+        var f := int((test_t - 1.2) / 0.1)
+        if test_t >= 1.2 and f != int((test_t - delta - 1.2) / 0.1) and test_shots.size() > 0:
+            ui.big_brain.texture.get_image().save_png("%s/f%03d.png" % [test_shots[0], f])
+        if test_t >= 13.0:
+            get_tree().quit()
+        return
     if "brainmode" in OS.get_cmdline_user_args():
         if test_t - delta < 1.0 and test_t >= 1.0:
             toggle_brain_mode()

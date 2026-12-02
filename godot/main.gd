@@ -339,17 +339,17 @@ func build_rig(is_male: bool) -> Dictionary:
     add_child(root)
     var r := {"root": root, "legs": [], "wings": [], "vel": Vector3.ZERO, "still": 0.0, "last_group": 1,
               "grooming": false, "prob_out": 0.0, "fresh": true}
-    var tan_m := mat("#9a7b52", 0.62, 0.0)
-    var tan2 := mat("#86683f", 0.65, 0.0)
-    var band := mat("#5e452b", 0.62, 0.0)
-    var dark := mat("#15110d", 0.4, 0.05)
-    var leg_m := mat("#7a5f3e", 0.5)
-    var bristle := mat("#1a140f", 0.6)
-    var thorax := mesh_node(sphere(0.19), tan_m)
+    var shell := mat("#17171b", 0.35, 0.25)                 # a black fly: glossy charcoal shell
+    var shell2 := mat("#26262c", 0.4, 0.2)
+    var band := mat("#0c0c0f", 0.35, 0.25)
+    var dark := mat("#050506", 0.3, 0.3)
+    var leg_m := mat("#1c1c21", 0.45, 0.15)
+    var bristle := mat("#000000", 0.6)
+    var thorax := mesh_node(sphere(0.19), shell)
     thorax.scale = Vector3(1.25, 0.95, 1.0)
     thorax.position = Vector3(0.02, 0.33, 0)
     root.add_child(thorax)
-    var scut := mesh_node(sphere(0.07), tan2)                # scutellum, the bump behind the thorax
+    var scut := mesh_node(sphere(0.07), shell2)                # scutellum, the bump behind the thorax
     scut.scale = Vector3(1.2, 0.6, 1.3)
     scut.position = Vector3(-0.16, 0.45, 0)
     root.add_child(scut)
@@ -359,7 +359,7 @@ func build_rig(is_male: bool) -> Dictionary:
         var b := mesh_node(cyl(0.001, 0.0025, 1.0), bristle)
         root.add_child(b)
         place_seg(b, Vector3(bx, 0.49, bz), Vector3(bx - 0.07, 0.52, bz * 1.3))
-    var head := mesh_node(sphere(0.12), tan_m)
+    var head := mesh_node(sphere(0.12), shell)
     head.scale = Vector3(0.8, 0.9, 1.15)
     head.position = Vector3(0.28, 0.35, 0)
     root.add_child(head)
@@ -369,18 +369,18 @@ func build_rig(is_male: bool) -> Dictionary:
         eye.scale = Vector3(0.85, 1.1, 0.6)
         eye.position = Vector3(0.29, 0.37, 0.07 * side)
         root.add_child(eye)
-        var ant := mesh_node(cyl(0.008, 0.012, 1.0), tan2)
+        var ant := mesh_node(cyl(0.008, 0.012, 1.0), shell2)
         root.add_child(ant)
         place_seg(ant, Vector3(0.37, 0.4, 0.03 * side), Vector3(0.41, 0.45, 0.05 * side))
         var arista := mesh_node(cyl(0.002, 0.003, 1.0), bristle)   # the feathery arista
         root.add_child(arista)
         place_seg(arista, Vector3(0.41, 0.45, 0.05 * side), Vector3(0.48, 0.52, 0.1 * side))
-    # abdomen: tan_m segments with dark bands; a male's tail end is solid black
+    # abdomen: shell segments with dark bands; a male's tail end is solid black
     var segs := [[-0.17, 0.155], [-0.29, 0.15], [-0.4, 0.13], [-0.5, 0.105], [-0.58, 0.075]]
     if is_male:
         segs = [[-0.17, 0.15], [-0.28, 0.14], [-0.38, 0.12], [-0.46, 0.095]]
     for k in range(segs.size()):
-        var m: StandardMaterial3D = tan_m if k % 2 == 0 else band
+        var m: StandardMaterial3D = shell if k % 2 == 0 else band
         if is_male and k >= segs.size() - 2:
             m = dark
         var s := mesh_node(sphere(segs[k][1]), m)
@@ -430,7 +430,7 @@ func build_rig(is_male: bool) -> Dictionary:
                 root.add_child(ball)
                 L.parts.append(ball)
             r.legs.append(L)
-    var prob := mesh_node(cyl(0.014, 0.02, 1.0), tan2)      # proboscis, folded away until it feeds
+    var prob := mesh_node(cyl(0.014, 0.02, 1.0), shell2)      # proboscis, folded away until it feeds
     root.add_child(prob)
     r.prob = prob
     var blob := mesh_node(cyl(0.45, 0.45, 0.005), mat("#000000", 1.0, 0.0, 0.45, 0.0, true))

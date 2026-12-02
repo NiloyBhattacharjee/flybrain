@@ -52,8 +52,8 @@ drive its body, and the missions.
 Each leg has a coxa, femur, tibia and tarsus. Its feet plant on the floor and step in an
 alternating tripod (front and hind legs of one side with the middle leg of the other), the gait
 real flies use, with longer, faster steps at speed. Its wings fold flat over its back and beat
-when it jumps. The male stretches one wing out to sing, and his tail end is dark, as in real
-males. It reaches out its proboscis to feed, and when it stands still for a while it grooms,
+when it jumps. The male stretches one wing out to sing.
+It reaches out its proboscis to feed, and when it stands still for a while it grooms,
 rubbing its front legs together.
 
 ### Brain mode (B)

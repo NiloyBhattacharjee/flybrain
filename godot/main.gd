@@ -1498,6 +1498,8 @@ func run_test(delta: float) -> void:
             send({"cmd": "stim", "name": "sugar_n", "mode": "on"})
             send({"cmd": "stim", "name": "heat_n", "mode": "on"})
             send({"cmd": "stim", "name": "mdn", "mode": "on"})
+        if test_t - delta < 1.45 and test_t >= 1.45 and test_shots.size() > 2:   # whole brain, before the inspector opens
+            get_viewport().get_texture().get_image().save_png(test_shots[2])
         if test_t - delta < 1.5 and test_t >= 1.5:
             pick_neuron(ui.big_brain.get_global_rect().get_center() + Vector2(0, 60))
         if test_t - delta < 1.8 and test_t >= 1.8 and sel_neuron >= 0:

@@ -5,56 +5,130 @@
 **A real fruit fly brain, running live, that you can poke, starve, drug, lesion and train.**
 
 138,639 neurons and ~15 million synapses, wired exactly as in the FlyWire connectome of an adult
-*Drosophila*, simulated spike by spike in real time and connected to a fly you can watch in 3D.
+*Drosophila*, simulated spike by spike in real time and connected to a fly you can watch.
 
-![Brain mode: the whole brain at real neuron positions, with the neuron inspector open](docs/brain-mode.png)
+![The whole brain at real neuron positions: sugar, heat and the moonwalker neurons switched on](docs/brain.png)
+
+*Every dot is a real neuron at its real position. Dim cells are tinted by brain region; firing
+cells glow in their circuit's colour (pink = pleasure, red = pain, orange = senses, green = memory,
+yellow = decisions) and fade, like calcium imaging.*
 
 </div>
 
 ---
 
-## What you can do
+There are two ways to use it, both running the same brain:
 
-| | |
-|---|---|
-| **Watch it think** | Every neuron sits at its real position, tinted by brain region. Firing cells glow in their circuit's colour and fade, like calcium imaging. |
-| **Feed it, scare it, frustrate it** | Sugar, salt, water, bitter poison, swooping shadows, a covered mouth, glass in front of food, rocks, heat lamps and cold spots. |
-| **Optogenetics** | Switch real neuron groups on or silence them: taste, smell, touch, hearing, wind, light, temperature, dopamine, and the command neurons for eating, escaping, walking backward, walking forward and steering. |
-| **Inspect any neuron** | Click a cell to see its type, region, transmitter, firing rate and strongest inputs and outputs, then silence that single neuron. |
-| **Drug it** | Picrotoxin (low dose, or a seizure dose that floods the brain with activity), alcohol and octopamine change whole-brain excitation, inhibition and sensory gain. |
-| **Lesion it** | Remove the mushroom bodies (no more learning), all dopamine neurons, the central complex, or either optic lobe, and see which missions break. |
-| **Record from it** | Put electrodes on up to six neurons: live firing traces, a raster of that cell type, and CSV export for your own analysis. |
-| **Day, night and sleep** | A 4-minute day. A calm fly falls asleep (sooner at night), senses less while asleep, and wakes when disturbed. Keep it awake and it gets sluggish, then sleeps longer to recover. Its R2 sleep-drive neurons and its morning and evening clock neurons are driven along with it. |
-| **A courting male** | Bring in a male who follows her and sings. His song reaches her hearing organ and his cVA pheromone her antenna; in this model the song startles her into jumping away. |
-| **Teach it** | Pair smells with reward or punishment. Its mushroom body learns, and it will steer toward or away from that smell later. |
-| **Feelings, carefully** | Pleasure and pain meters read out neurons that fire only for good or only for bad stimuli. Hunger changes how its taste neurons respond. |
-| **Missions** | A checklist of experiments to try, from "Feed the fly" to "Implant a memory" and "Puppet steering". |
+- **The 3D game** (Godot): a fly in an arena, the live brain beside it, a brain mode for
+  optogenetics, drugs, lesions and electrodes, and a checklist of experiments.
+- **The terminal lab** (Textual): the same fly on a floor you draw on, with the brain map in
+  coloured blocks. Lighter, and it runs in any terminal.
 
-<div align="center">
+## The 3D game
+
+```bash
+.venv\Scripts\python play3d.py      # starts the brain server, then the game
+```
+
+### The arena
 
 ![The 3D arena: the fly eating sugar between a heat lamp and a cold spot](docs/arena.png)
 
+The fly walks on its own. Use the buttons on the left to give it sugar, salt, water or bitter
+poison, scare it with a shadow, cover its mouth, put glass in front of food, or bring in a
+courting male. Scenes set up the floor for you (obstacle course, pain zone, glass maze, learning
+test). With the left mouse button you place rocks, food, heat lamps and cold spots.
+
+The bottom bar shows what the brain is doing right now: its feeding neuron (EAT), its escape
+neuron (RUN), pleasure, pain, frustration, hunger and sleep need, followed by a plain-language
+sentence about why. On the right are the live brain, the firing rates of the command neurons that
+drive its body, and the missions.
+
+### Brain mode (B)
+
+![Brain mode: drugs and lesions on the left, a sensory neuron inspected and recorded on the right](docs/brain-mode.png)
+
+Press **B** and the brain fills the screen. From here you can:
+
+- **Stimulate** real neuron groups (taste, smell, touch, hearing, wind, light, temperature,
+  dopamine, and the command neurons for eating, escaping, walking backward, walking forward and
+  steering), or silence them. This is optogenetics.
+- **Inspect** any neuron by clicking it: its type, side, transmitter, firing rate and strongest
+  inputs and outputs. You can silence that one cell.
+- **Record** from up to six neurons with electrodes: live traces, a raster of that cell type, and
+  CSV export.
+- **Drug** the brain: picrotoxin (low or seizure dose), alcohol, octopamine.
+- **Lesion** it: the mushroom bodies (no more learning), all dopamine neurons, the central complex,
+  or either optic lobe. Then see which missions stop working.
+
+### Charts (G)
+
+![Charts: command neuron rates, feelings over time, share of each region firing, and a raster of the whole brain](docs/charts.png)
+
+Press **G** for live charts: the commands the brain sends to its body over the last 10 s, its
+feelings over the last minute, how much of each brain region is firing, and a raster of all
+138,639 neurons grouped by region.
+
+### Also in the game
+
+| | |
+|---|---|
+| **Day, night and sleep** | A 4-minute day. A calm fly falls asleep (sooner at night), senses less while asleep, and wakes when disturbed. Keep it awake and it gets sluggish, then sleeps longer to recover. |
+| **A courting male** | He follows her and sings. His song reaches her hearing organ and his cVA pheromone her antenna; in this model the song startles her into jumping away. |
+| **Learning** | Pair a smell with reward or punishment. Its mushroom body learns, and later it steers toward or away from that smell. |
+| **Hunger** | A starved fly's sugar neurons respond more and its bitter neurons less. A full fly stops eating. |
+| **Missions** | A checklist of experiments, from "Feed the fly" to "Implant a memory" and "Puppet steering". |
+
+### Controls
+
+| Key / mouse | Action |
+|---|---|
+| **B** | Brain mode |
+| **G** | Charts |
+| Right-drag | Turn the camera (or the brain, in Brain mode) |
+| Wheel | Zoom |
+| Left-click | Place the selected tool, or inspect a neuron in Brain mode |
+| **C** | Free camera (WASD to fly around) |
+| **F** | Follow the fly on / off |
+| Arrows | Move the fly by hand |
+
+## The terminal lab
+
+```bash
+.venv\Scripts\python fly.py         # best in Windows Terminal
+```
+
+<div align="center">
+
+![The terminal lab's start screen](docs/tui-intro.png)
+
 </div>
 
-## Quick start (Windows)
+![The terminal lab: the fly is eating sugar, its pleasure circuits are lit and it is learning that the fruity smell means food](docs/tui-sugar.png)
+
+The same experiments with buttons: give it things, pick a scene, or draw rocks, glass and food
+on the floor. The right side shows what it senses (in Hz), how it feels, what it decides, what
+its mushroom body has learned, and a map of the whole brain where each block is a patch of
+neurons, lit when they fire. In the shot above the fly has reached the sugar: its feeding neuron
+fires at 80 Hz, pleasure is at 83%, and reward dopamine is teaching it that the fruity smell means
+food.
+
+## Install (Windows)
 
 ```bash
 py -3.11 -m venv .venv
 .venv\Scripts\python -m pip install brian2 "numpy<2.3" pandas pyarrow joblib rich textual numba
 winget install GodotEngine.GodotEngine          # once, for the 3D game
-
-.venv\Scripts\python play3d.py                  # the 3D game (starts the brain server for you)
-.venv\Scripts\python fly.py                     # the terminal version of the lab
 ```
 
 Loading the connectome takes about a minute. Brian2 2.9 breaks with NumPy 2.4, hence the pin.
 
-### Android
+<details>
+<summary>Android</summary>
 
-The whole brain runs on the phone: the brain server runs in the app on Python (Chaquopy), and
-the step loop is `fastcore.c`, because numba doesn't run on Android.
-You need Android Studio (its SDK and its bundled JDK 21), Python 3.13, and Godot's 4.7.2 export
-templates with Android.
+The whole brain runs on the phone: the brain server runs in the app on Python (Chaquopy), and the
+step loop is `fastcore.c`, because numba doesn't run on Android. You need Android Studio (its SDK
+and its bundled JDK 21), Python 3.13, and Godot's 4.7.2 export templates with Android.
 
 ```bash
 .venv\Scripts\python -c "import fastbrain; fastbrain.save_npz()"   # once: the connectome as numpy (data/con783.npz)
@@ -63,20 +137,19 @@ Godot_v4.7.2-stable_win64_console.exe --headless --path godot --export-debug And
 adb install -r build\flybrain.apk
 ```
 
-The APK is about 310 MB, 64-bit ARM and x86_64 only. The brain takes about 20 s to load and uses about 900 MB of RAM.
-The game is still built for a mouse and keyboard: tapping works, but the keyboard shortcuts and right-drag don't.
+The APK is about 310 MB, 64-bit ARM and x86_64 only. The brain takes about 20 s to load and uses
+about 900 MB of RAM. Tapping works, but the keyboard shortcuts and right-drag don't.
 
-### Controls (3D game)
+</details>
 
-| Key / mouse | Action |
-|---|---|
-| **B** | Brain mode: big brain, stimulation panel, neuron inspector |
-| Right-drag | Turn the camera (or the brain, in Brain mode) |
-| Wheel | Zoom |
-| Left-click | Place the selected tool on the floor, or inspect a neuron in Brain mode |
-| **C** | Free camera (WASD to fly around) |
-| **F** | Follow the fly on / off |
-| Arrows | Move the fly by hand |
+<details>
+<summary>Retaking the screenshots</summary>
+
+The game has a test mode that plays itself and saves screenshots
+(`python play3d.py -- test brainmode shot=a.png shot=b.png shot=brain.png`; other modes:
+`heatlamp`, `male`, `charts`, `freecam`).
+
+</details>
 
 ## How it works
 
@@ -136,10 +209,11 @@ smells) reach the brain's descending neurons only weakly and cannot move the leg
 | `play3d.py` | Launches the brain server and the Godot game |
 | `server.py`, `sim.py` | The game's brain server and simulation (world, brain, missions) |
 | `godot/main.gd` | The 3D game, built entirely in code |
-| `fastbrain.py` | The fast spiking brain |
+| `fastbrain.py`, `fastcore.c` | The fast spiking brain (numba on desktop, C on Android) |
+| `android_main.py` | Entry point for the brain server inside the Android app |
 | `brain.py` | Neuron atlas (types, sides, regions, positions) and the Brian2 reference model |
 | `lab.py` | World rules: food, threats, walking, frustration, hunger (`python lab.py` tests them) |
-| `fly.py`, `brainproc.py`, `brainmap.py` | The terminal version of the lab |
+| `fly.py`, `brainproc.py`, `brainmap.py` | The terminal lab |
 | `valence.py` | Builds the pleasure and pain neuron groups |
 | `model.py`, `example.ipynb`, `figures.ipynb` | The original model and paper notebooks |
 

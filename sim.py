@@ -105,6 +105,11 @@ REGIONS = ['optic', 'central', 'sensory', 'visual_projection', 'ascending', 'des
            'visual_centrifugal', 'motor', 'endocrine', 'other']
 
 
+# How strongly what its eyes see drives the brain. The eye model was tuned on the dim arena; the lit, high-contrast
+# bedroom at full strength drives its escape neuron from a still view. Calibration knob: raise it for jumpier eyes.
+EYE_GAIN = float(os.environ.get('FLY_EYE_GAIN', 0.3))
+
+
 class Sim:
     def __init__(self, brain, eyes=None):
         self.b, self.world = brain, room.world()
@@ -327,7 +332,13 @@ class Sim:
             self.eye_job = None
         if self.vision and self.sight is not None:
             self.eye_job = self.pool.submit(self.eyes.step, *self.sight, CHUNK_MS / 1000)
-        extra = (self.eye_slots, self.eye_hz) if self.vision and self.eye_hz is not None else None
+        # efference copy: real flies discount the visual rush their own flight makes; here its eyes reach the brain
+        # only when it isn't flying or just landed (and not in the first second, while the view settles)
+        # (faded back in over a few seconds: switching the whole visual field on at once startles it like a flash)
+        own_motion = w.flight is not None or w.escaped > 0
+        self.eye_gain = max(0.0, min(EYE_GAIN, getattr(self, 'eye_gain', 0.0) + (-0.25 if own_motion else 0.006)))
+        extra = ((self.eye_slots, self.eye_hz * self.eye_gain)
+                 if self.vision and self.eye_hz is not None and self.eye_gain > 0 else None)
         rates = b.live_step(senses, CHUNK_MS, *teach, extra=extra)
         self.rates = rates
         if self.pins:

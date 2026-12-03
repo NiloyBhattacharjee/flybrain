@@ -206,7 +206,7 @@ class Sim:
             w.scene(name)
             self.note = SCENE_NOTE[name]
         elif cmd == 'place':
-            w.place(int(c['x']), int(c['y']), c.get('kind', 'rock'))
+            w.place(int(c['x']), int(c['y']), c.get('kind', 'rock'), int(c.get('level', 0)))
         elif cmd == 'move':
             w.move(int(c.get('dx', 0)), int(c.get('dy', 0)))
         elif cmd == 'stim' and name in self.stim:
@@ -360,7 +360,9 @@ class Sim:
                 lit = np.concatenate([lit, self.stim_idx[k]])
         return {
             'type': 'state', 't': round(self.t, 2), 'slow': round(self.slow, 2), 'paused': self.paused,
-            'fly': list(w.fly), 'heading': w.heading, 'doing': w.doing, 'eating': w.eating,
+            'fly': list(w.fly), 'heading': w.heading, 'flying': w.flight is not None, 'where': w.place_name(),
+            'air': [round(w.flight['x'], 1), round(w.flight['y'], 1), round(w.flight['z'], 1), round(w.flight['ang'], 3)]
+                   if w.flight else [*w.fly, w.ground(), 0.0], 'doing': w.doing, 'eating': w.eating,
             'escaped': w.escaped, 'mouth': w.mouth_blocked, 'walking': w.walking, 'speed': SPEEDS[self.speed][0],
             'shadow': -1.0 if w.shadow is None else round(w.loom(), 2), 'keep': w.keep_scaring,
             'vision': self.vision if self.eyes else None,
@@ -368,7 +370,7 @@ class Sim:
             'frus': round(w.frustration, 3), 'gave_up': bool(w.gave_up),
             'values': {k: round(x, 3) for k, x in self.values.items()}, 'teach': list(teach),
             'senses': {k: round(x) for k, x in sense.items()}, 'firing': int(len(lit)),
-            'items': [[x, y, k, a] for (x, y), (k, a) in w.items.items()],
+            'items': [[x, y, v[0], v[1], w.ground(v[2] if len(v) > 2 else 0)] for (x, y), v in w.items.items()],
             'glass': [list(p) for p in w.glass], 'rocks': [list(p) for p in w.rocks],
             'temps': [[x, y, k] for (x, y), k in w.temps.items()],
             'smells': [[x, y, k] for (x, y), k in w.smells.items()],
@@ -377,7 +379,7 @@ class Sim:
             'lit': lit.tolist(), 'probing': w.probing, 'stims': self.stim, 'log': list(self.log),
             'hunger': round(w.hunger, 3), 'clock': round(w.clock, 2), 'day': w.day, 'night': w.night(),
             'asleep': w.asleep, 'sleep': round(w.pressure, 3), 'keep_awake': w.keep_awake,
-            'male': [*w.male['pos'], w.male['heading'], w.singing() > 0] if w.male else [], 'motor': w.motor or '', 'turning': w.turning or '',
+            'male': [*w.male['pos'], w.male['heading'], w.singing() > 0, w.ground(w.male['level'])] if w.male else [], 'motor': w.motor or '', 'turning': w.turning or '',
             'cmds': [[label, round(cmds[k])] for k, _, label in COMMANDS],
             'drugs': self.drug, 'lesions': self.lesion,
             'rec': [[i, str(b.label[i]), round(float(rates[i]))] for i in self.pins], 'raster': self.raster(rates),

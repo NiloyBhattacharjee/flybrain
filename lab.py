@@ -91,6 +91,7 @@ class World:
         self.pressure = 0.2              # sleep need 0..1.5 (over 1 = sleep-deprived)
         self.asleep = False
         self.keep_awake = False
+        self.solid = []                  # (x0, y0, x1, y1) cell rectangles, end exclusive: furniture its feet can't cross
         self.reset()
 
     def reset(self):
@@ -126,7 +127,8 @@ class World:
     # ---- geometry
     def blocked(self, x, y):
         return (not (0 <= x < self.w and 0 <= y < self.h) or (x, y) in self.glass or (x, y) in self.rocks
-                or (self.male is not None and (x, y) == self.male['pos']))
+                or (self.male is not None and (x, y) == self.male['pos'])
+                or any(x0 <= x < x1 and y0 <= y < y1 for x0, y0, x1, y1 in self.solid))
 
     def around(self, p=None):
         fx, fy = p or self.fly
@@ -176,7 +178,7 @@ class World:
         for i, kind in enumerate(kinds[:3]):
             if fx + 3 < self.w and 0 <= fy - 1 + i < self.h:
                 self.items[(fx + 3, fy - 1 + i)] = [kind, FOOD_UNITS]
-        for y in range(self.h):
+        for y in range(max(0, fy - 12), min(self.h, fy + 13)):    # a pane, not a wall across a whole room
             if fx + 2 < self.w:
                 self.glass.add((fx + 2, y))
         self.heading = 0
@@ -279,8 +281,8 @@ class World:
             self.male = None
             return
         fx, fy = self.fly
-        spots = [(x, y) for x in range(self.w) for y in range(self.h)
-                 if not self.blocked(x, y) and 5 <= max(abs(x - fx), abs(y - fy)) <= 7]
+        spots = [(x, y) for x in range(fx - 7, fx + 8) for y in range(fy - 7, fy + 8)
+                 if not self.blocked(x, y) and 5 <= max(abs(x - fx), abs(y - fy))]
         if spots:
             self.male = {'pos': random.choice(spots), 'heading': 0}
 
@@ -295,7 +297,7 @@ class World:
             m['heading'] = DIRS.index((dx, dy))
         if max(abs(fx - mx), abs(fy - my)) > 2 and random.random() < 0.6:
             nx, ny = mx + dx, my + dy
-            if not (0 <= nx < self.w and 0 <= ny < self.h) or (nx, ny) in self.glass or (nx, ny) in self.rocks:
+            if self.blocked(nx, ny):
                 return
             m['pos'] = (nx, ny)
 
@@ -523,7 +525,7 @@ class World:
 
     def jump(self):
         fx, fy = self.fly
-        spots = [(x, y) for x in range(self.w) for y in range(self.h)
+        spots = [(x, y) for x in range(fx - 12, fx + 13) for y in range(fy - 12, fy + 13)
                  if not self.blocked(x, y) and 6 <= abs(x - fx) + abs(y - fy) <= 12]
         if spots:
             self.trail.clear()
@@ -533,6 +535,24 @@ class World:
 
     # ---- scenes
     def scene(self, name):
+        """Scenes are laid out on a 52 x 24 patch; in a bigger world (the bedroom) the patch sits in its middle."""
+        big, solid = (self.w, self.h), self.solid
+        self.w, self.h, self.solid = min(self.w, 52), min(self.h, 24), []
+        try:
+            self._scene(name)
+        finally:
+            ox, oy = (big[0] - self.w) // 2, (big[1] - self.h) // 2
+            self.w, self.h = big
+            self.solid = solid
+            sh = lambda p: (p[0] + ox, p[1] + oy)
+            self.fly = sh(self.fly)
+            self.trail.clear()
+            self.items = {sh(p): v for p, v in self.items.items()}
+            self.temps = {sh(p): v for p, v in self.temps.items()}
+            self.smells = {sh(p): v for p, v in self.smells.items()}
+            self.glass, self.rocks = {sh(p) for p in self.glass}, {sh(p) for p in self.rocks}
+
+    def _scene(self, name):
         self.reset()
         w, h = self.w, self.h
         if name == 'obstacles':

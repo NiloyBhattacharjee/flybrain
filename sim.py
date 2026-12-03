@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
+import room
 import valence
 from brain import super_classes, annotation
 from lab import (World, SENSOR_TYPES, BITTER, TOUCH, FRUITY, MUSTY, VINEGAR, CVA, ODOR_ORNS, CHUNK_MS, FEED_HZ, ESCAPE_HZ,
@@ -106,7 +107,7 @@ REGIONS = ['optic', 'central', 'sensory', 'visual_projection', 'ascending', 'des
 
 class Sim:
     def __init__(self, brain, eyes=None):
-        self.b, self.world = brain, World()
+        self.b, self.world = brain, room.world()
         self.eyes, self.sight, self.eye_job, self.eye_hz = eyes, None, None, None    # vision.Eyes: Godot sends what each eye sees
         self.vision = eyes is not None
         self.pool = ThreadPoolExecutor(1)

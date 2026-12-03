@@ -55,6 +55,8 @@ var grid_node: MeshInstance3D
 var room: Node3D
 var room_s := 0.0          # game units per metre when the fly lives in the bedroom; 0 = the plain arena
 var lamps := []            # [light or material, full energy]: on at night, off by day
+var surfaces := []         # [name, height, x0, y0, x1, y1] in cells: desk, bed... it can fly to and walk on
+var was_flying := false
 
 var brain_mm: MultiMesh      # every neuron: solid, dim specks
 var brain_spark: MultiMesh   # firing neurons only: bright, additive, on top
@@ -769,7 +771,7 @@ func build_rig(is_male: bool) -> Dictionary:
     var root := Node3D.new()
     add_child(root)
     var r := {"root": root, "legs": [], "wings": [], "vel": Vector3.ZERO, "still": 0.0, "last_group": 1,
-              "grooming": false, "prob_out": 0.0, "fresh": true}
+              "grooming": false, "prob_out": 0.0, "fresh": true, "alt": 0.0, "catch": false}
     var shell := mat("#17171b", 0.35, 0.25)                 # a black fly: glossy charcoal shell
     var shell2 := mat("#26262c", 0.4, 0.2)
     var band := mat("#0c0c0f", 0.35, 0.25)
@@ -900,32 +902,43 @@ func pose_leg(L: Dictionary, foot: Vector3) -> void:
     p[5].position = ank
 
 
-func drive_rig(r: Dictionary, target: Vector3, yaw: float, lift: float, groom: bool, delta: float) -> void:
-    # glide toward where the brain put it (no grid hops), turn smoothly, then move the feet
+func drive_rig(r: Dictionary, target: Vector3, yaw: float, lift: float, groom: bool, delta: float, flying := false) -> void:
+    # glide toward where the brain put it (no grid hops), turn smoothly, then move the feet.
+    # target.y is the height of what it stands on (floor, desk, bed), or its height in the air while flying
     var root: Node3D = r.root
+    var ground := target.y
+    target.y = 0.0
     var flat := Vector3(root.position.x, 0.0, root.position.z)
-    if r.fresh or (target - flat).length() > 8.0:
+    if flying:
+        r.catch = true                                        # after landing, catch up instead of jumping there
+    var fast: bool = flying or r.catch
+    if r.fresh or (not fast and (target - flat).length() > 8.0):
         flat = target                                         # appears, or was teleported by a new scene
         r.fresh = true
-    var want_v := (target - flat) * 7.0
-    if want_v.length() > 16.0:
-        want_v = want_v.normalized() * 16.0
-    r.vel = (r.vel as Vector3).lerp(want_v, clampf(delta * 10.0, 0.0, 1.0))
+        r.alt = ground
+    var want_v := (target - flat) * (12.0 if fast else 7.0)
+    var cap := 4000.0 if fast else 16.0
+    if want_v.length() > cap:
+        want_v = want_v.normalized() * cap
+    r.vel = (r.vel as Vector3).lerp(want_v, clampf(delta * (14.0 if fast else 10.0), 0.0, 1.0))
     flat += (r.vel as Vector3) * delta
+    if r.catch and not flying and (target - flat).length() < 0.5:
+        r.catch = false
+    r.alt = lerpf(r.alt, ground, clampf(delta * 12.0, 0.0, 1.0)) if fast else ground
     var bob := 0.0
     for L in r.legs:
         if L.t >= 0.0:
             bob = 0.012                                       # the body rises a little as a tripod swings
-    root.position = Vector3(flat.x, lift + bob, flat.z)
+    root.position = Vector3(flat.x, float(r.alt) + lift + bob, flat.z)
     root.rotation.y = lerp_angle(root.rotation.y, yaw, clampf(delta * 7.0, 0.0, 1.0))
     r.still = 0.0 if (r.vel as Vector3).length() > 0.3 else float(r.still) + delta
-    var airborne := lift > 0.05
+    var airborne: bool = lift > 0.05 or flying or r.catch
     var stride := clampf((r.vel as Vector3).length() * 0.09, 0.18, 0.55)
     var swinging := false
     var need := [0.0, 0.0]
     for L in r.legs:
         var w: Vector3 = root.to_global(L.rest)
-        w.y = 0.0
+        w.y = float(r.alt)
         L.want = w + (r.vel as Vector3) * 0.06                # step a little ahead of where it is going
         if r.fresh:
             L.plant = L.want
@@ -1026,6 +1039,7 @@ func build_threat() -> void:
 func on_init(m: Dictionary) -> void:
     W = int(m["w"])
     H = int(m["h"])
+    surfaces = m.get("surfaces", [])
     if m.has("cell_m"):
         build_room(1.0 / float(m["cell_m"]))
     build_arena()
@@ -1134,6 +1148,8 @@ func sync_things(m: Dictionary) -> void:
 func make_thing(key: String, v: Array) -> Node3D:
     var root := Node3D.new()
     root.position = cell_pos(v[0], v[1])
+    if key.begins_with("item:") and v.size() > 4:
+        root.position.y = float(v[4])                       # on the desk, the bed...
     if key.begins_with("glass:"):
         var g := mesh_node(box(Vector3(1.0, 1.0, 1.0)), mat("#ffffff", 0.05, 0.0, 0.06))
         g.position.y = 0.5
@@ -1196,18 +1212,22 @@ func make_thing(key: String, v: Array) -> Node3D:
 func animate(delta: float) -> void:
     if not st.is_empty():
         var f: Array = st["fly"]
+        var air: Array = st.get("air", [f[0], f[1], 0.0, 0.0])
+        var flying: bool = st.get("flying", false)
         var dir: Vector2 = DIRS[int(st["heading"])]
-        if Vector2(f[0], f[1]).distance_to(last_fly) > 3.0:
+        if not flying and not was_flying and Vector2(f[0], f[1]).distance_to(last_fly) > 3.0:
             hop = max(hop, 0.6)
+        was_flying = flying
         last_fly = Vector2(f[0], f[1])
         hop = max(0.0, hop - delta * 1.6)
         var lift := sin(hop * PI) * 2.2 if hop > 0.0 else (-0.07 if st["asleep"] else 0.0)   # asleep: resting low
-        var flutter: bool = float(st["shadow"]) >= 0.0 or int(st["escaped"]) > 0 or hop > 0.0
+        var flutter: bool = flying or float(st["shadow"]) >= 0.0 or int(st["escaped"]) > 0 or hop > 0.0
         var groom: bool = float(fly_rig.still) > 2.0 and not (st["eating"] or st["probing"] or st["asleep"] or flutter)
-        drive_rig(fly_rig, cell_pos(f[0], f[1]), -atan2(dir.y, dir.x), lift, groom, delta)
+        drive_rig(fly_rig, cell_pos(air[0], air[1]) + Vector3(0, float(air[2]), 0),
+                  -float(air[3]) if flying else -atan2(dir.y, dir.x), lift, groom, delta, flying)
         pose_wings(fly_rig, "flap" if flutter else "rest", delta)
         pose_prob(fly_rig, st["eating"] or st["probing"], delta)
-        fly_rig.blob.visible = hop <= 0.0
+        fly_rig.blob.visible = hop <= 0.0 and not fly_rig.catch
         var hh := float(st["clock"])                        # lights fade at dusk and come up at dawn
         var light := clampf(minf(hh - 5.5, 20.5 - hh), 0.0, 1.0)
         if test_mode and "night" in OS.get_cmdline_user_args():
@@ -1228,7 +1248,7 @@ func animate(delta: float) -> void:
         else:
             male.visible = true
             var md: Vector2 = DIRS[int(mv[2])]
-            drive_rig(male_rig, cell_pos(mv[0], mv[1]), -atan2(md.y, md.x), 0.0, false, delta)
+            drive_rig(male_rig, cell_pos(mv[0], mv[1]) + Vector3(0, float(mv[4]) if mv.size() > 4 else 0.0, 0), -atan2(md.y, md.x), 0.0, false, delta)
             pose_wings(male_rig, "sing" if mv[3] else "rest", delta)
             pose_prob(male_rig, false, delta)
         var loom := float(st["shadow"])
@@ -1236,7 +1256,7 @@ func animate(delta: float) -> void:
         bird.visible = loom >= 0.0
         if loom >= 0.0:
             var r := 1.0 + 6.0 * loom
-            shadow_disc.position = Vector3(fly.position.x, 0.02, fly.position.z)
+            shadow_disc.position = Vector3(fly.position.x, float(fly_rig.alt) + 0.02, fly.position.z)
             shadow_disc.scale = Vector3(r, 1, r)
             shadow_disc.material_override.albedo_color.a = 0.25 + 0.45 * loom
             bird.position = Vector3(fly.position.x - 2.0 + 2.0 * loom, 10.0 - 8.0 * loom, fly.position.z)
@@ -1260,13 +1280,13 @@ func animate(delta: float) -> void:
             cam.position = room_clamp(cam.position)
         cam.rotation = Vector3(look_pitch, look_yaw, 0.0)
     else:
-        var target_c := Vector3(fly.position.x, 0.3, fly.position.z) if follow else Vector3.ZERO
+        var target_c := Vector3(fly.position.x, fly.position.y + 0.3, fly.position.z) if follow else Vector3.ZERO
         var d := cam_dist * (0.42 if follow else 1.35)
         if room_s > 0.0 and not follow:                     # F: the whole bedroom, from high by the door
             target_c = Vector3(0.0, 0.5 * room_s, 0.0)
             d = 2.4 * room_s
         var want := target_c + Vector3(sin(cam_yaw) * cos(cam_pitch), sin(cam_pitch), cos(cam_yaw) * cos(cam_pitch)) * d
-        cam.position = cam.position.lerp(want, clampf(delta * 4.0, 0.0, 1.0))
+        cam.position = want if follow and fly_rig.catch else cam.position.lerp(want, clampf(delta * 4.0, 0.0, 1.0))   # in flight: stay on it
         if room_s > 0.0:
             cam.position = room_clamp(cam.position)
         cam.look_at(target_c, Vector3.UP)
@@ -1314,9 +1334,23 @@ func _unhandled_input(event: InputEvent) -> void:
         elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed and brain_mode:
             pick_neuron(event.position)
         elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed and tool != "":
-            var hit = Plane(Vector3.UP, 0).intersects_ray(cam.project_ray_origin(event.position), cam.project_ray_normal(event.position))
-            if hit != null:
-                send({"cmd": "place", "kind": tool, "x": int(floor(hit.x + W / 2.0)), "y": int(floor(hit.z + H / 2.0))})
+            var o := cam.project_ray_origin(event.position)  # the nearest of the floor, the desk, the bed... under the cursor
+            var dv := cam.project_ray_normal(event.position)
+            var best := [INF, 0, 0, 0]
+            for lv in range(surfaces.size() + 1):
+                var hit = Plane(Vector3.UP, 0.0 if lv == 0 else float(surfaces[lv - 1][1])).intersects_ray(o, dv)
+                if hit == null:
+                    continue
+                var cx := int(floor(hit.x + W / 2.0))
+                var cy := int(floor(hit.z + H / 2.0))
+                if lv > 0:
+                    var sf: Array = surfaces[lv - 1]
+                    if not (cx >= int(sf[2]) and cx < int(sf[4]) and cy >= int(sf[3]) and cy < int(sf[5])):
+                        continue
+                if o.distance_to(hit) < best[0]:
+                    best = [o.distance_to(hit), cx, cy, lv]
+            if best[0] < INF:
+                send({"cmd": "place", "kind": tool, "x": best[1], "y": best[2], "level": best[3]})
     elif event is InputEventMouseMotion and orbiting:
         if brain_mode:
             brain_touched = true

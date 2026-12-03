@@ -75,6 +75,9 @@ SONG_RANGE = 4
 # hunger: starved flies' sugar neurons respond more and their bitter neurons less (Inagaki et al. 2012, 2014)
 HUNGER_START, HUNGER_RISE, HUNGER_PER_BITE = 0.7, 0.0004, 0.005     # per 50 ms; 0 -> 1 in about 2 minutes
 # descending command neurons that drive walking (Bidaye et al. 2014, 2020; Rayshubskiy et al. 2020)
+FLY_SPEED = 20                 # cells per 50 ms of flight: 0.8 m/s in the 2 mm-cell bedroom
+FLY_TURN = 1 / 600             # radians of course change per Hz of DNa02 left-right difference, per 50 ms
+TAKE_OFF_CHANCE = 1 / 600      # per 50 ms of calm walking where there are places to land (scripted: no take-off neurons)
 CMD_HZ, TURN_HZ, TURN_GAIN = 30, 60, 1 / 320   # weak left-only DNa02 drive from smells is a model quirk     # MDN/DNp09 firing to walk; DNa02 left-right difference to steer
 HIST = 26
 SPEEDS = [('slow', 0.3), ('normal', 0.12), ('fast', 0.05)]   # seconds per walking step
@@ -92,6 +95,7 @@ class World:
         self.asleep = False
         self.keep_awake = False
         self.solid = []                  # (x0, y0, x1, y1) cell rectangles, end exclusive: furniture its feet can't cross
+        self.surfaces = []               # raised places it can fly to and walk on: {'name', 'z' (cells up), 'rect', 'solid'}
         self.reset()
 
     def reset(self):
@@ -101,6 +105,8 @@ class World:
         self.smells = {}           # (x, y) -> odor: a smell source with no taste (a vinegar drop)
         self.male = None          # {'pos': (x, y), 'heading': k} while a male courts her
         self.fly = (self.w // 2, self.h // 2)
+        self.level = 0             # 0 = the floor, k = self.surfaces[k - 1]
+        self.flight = None         # while airborne: position, target, arc (see take_off)
         self.heading = 0           # index into DIRS
         self.walking = True
         self.trail = deque(maxlen=24)
@@ -125,10 +131,27 @@ class World:
         self.doing = 'standing still'
 
     # ---- geometry
-    def blocked(self, x, y):
+    def blocked(self, x, y, level=None):
+        """Can't stand here, on the floor or on one raised surface (its edge is a drop it won't walk off)."""
+        level = self.level if level is None else level
+        if self.male is not None and (x, y) == self.male['pos'] and self.male.get('level', 0) == level:
+            return True
+        inside = lambda r: r[0] <= x < r[2] and r[1] <= y < r[3]
+        if level:
+            s = self.surfaces[level - 1]
+            return not inside(s['rect']) or any(map(inside, s['solid']))
         return (not (0 <= x < self.w and 0 <= y < self.h) or (x, y) in self.glass or (x, y) in self.rocks
-                or (self.male is not None and (x, y) == self.male['pos'])
-                or any(x0 <= x < x1 and y0 <= y < y1 for x0, y0, x1, y1 in self.solid))
+                or any(map(inside, self.solid)))
+
+    def ground(self, level=None):
+        """Height of the floor or surface, in cells."""
+        level = self.level if level is None else level
+        return self.surfaces[level - 1]['z'] if level else 0.0
+
+    def here(self, p):
+        """The food at p if it is on the surface the fly is on (an item is [kind, amount] or [kind, amount, level])."""
+        v = self.items.get(p)
+        return v if v is not None and (v[2] if len(v) > 2 else 0) == self.level else None
 
     def around(self, p=None):
         fx, fy = p or self.fly
@@ -136,20 +159,24 @@ class World:
 
     def contact(self):
         """Tastes under or right beside it: its feet and mouth."""
-        return sorted({self.items[p][0] for p in [self.fly] + self.around() if p in self.items})
+        if self.flight:
+            return []
+        return sorted({self.items[p][0] for p in [self.fly] + self.around() if self.here(p)})
 
     # ---- the buttons and the drawing tools
     def give(self, kind):
         for p in self.around() + [self.fly]:          # beside it first, so you can see it
             if not self.blocked(*p) and p not in self.items:
-                self.items[p] = [kind, FOOD_UNITS]
+                self.items[p] = [kind, FOOD_UNITS, self.level]
                 self.taste_pause()
                 return True
         return False
 
-    def place(self, x, y, kind):
+    def place(self, x, y, kind, level=0):
         if not (0 <= x < self.w and 0 <= y < self.h) or ((x, y) == self.fly and kind in ('rock', 'glass')):
             return
+        if level and (kind in ('rock', 'glass') or self.blocked(x, y, level)):
+            return                                     # food goes on a desk or bed; rocks and glass stay on the floor
         self.items.pop((x, y), None)
         self.temps.pop((x, y), None)
         self.smells.pop((x, y), None)
@@ -160,7 +187,7 @@ class World:
         elif kind == 'rock':
             self.rocks.add((x, y))
         elif kind in FOOD:
-            self.items[(x, y)] = [kind, FOOD_UNITS]
+            self.items[(x, y)] = [kind, FOOD_UNITS, level]
         elif kind in TEMP_TYPES:
             self.temps[(x, y)] = kind
         elif kind in ODOR_ORNS:
@@ -189,6 +216,8 @@ class World:
 
     def move(self, dx, dy):
         """Step the fly (by hand or by its walking pattern). Bumping something registers a touch."""
+        if self.flight:
+            return False
         x, y = self.fly[0] + dx, self.fly[1] + dy
         if self.blocked(x, y):
             self.touch = 3
@@ -225,7 +254,7 @@ class World:
             for t in SONG:
                 rates[t] = STIM_HZ * song
         if self.male is not None:
-            d = math.hypot(self.male['pos'][0] - self.fly[0], self.male['pos'][1] - self.fly[1])
+            d = self.male_dist()
             for t in MALE_SMELLS:
                 rates[t] = SMELL_HZ * math.exp(-d / SMELL_RANGE)
         sleepy = AROUSAL_ASLEEP if self.asleep else 1 - 0.4 * min(1.0, max(0.0, self.pressure - 1.0))
@@ -249,7 +278,7 @@ class World:
 
     def odor_spots(self, odor):
         """Every source of one smell: food, smell drops, and the male (he gives off cVA)."""
-        spots = [p for p, (kind, _) in self.items.items() if ODOR_OF.get(kind) == odor]
+        spots = [p for p, v in self.items.items() if ODOR_OF.get(v[0]) == odor]
         spots += [p for p, o in self.smells.items() if o == odor]
         if odor == 'cva' and self.male is not None:
             spots.append(self.male['pos'])
@@ -273,8 +302,12 @@ class World:
         """How loud the male's song is at her antennae (0..1), or 0 if no male is near."""
         if self.male is None:
             return 0.0
-        d = math.hypot(self.male['pos'][0] - self.fly[0], self.male['pos'][1] - self.fly[1])
+        d = self.male_dist()
         return 0.0 if d > SONG_RANGE else 1.0 - 0.6 * (d - 1) / (SONG_RANGE - 1)
+
+    def male_dist(self):
+        m = self.male
+        return math.hypot(m['pos'][0] - self.fly[0], m['pos'][1] - self.fly[1], self.ground(m.get('level', 0)) - self.height())
 
     def bring_male(self):
         if self.male is not None:
@@ -284,7 +317,7 @@ class World:
         spots = [(x, y) for x in range(fx - 7, fx + 8) for y in range(fy - 7, fy + 8)
                  if not self.blocked(x, y) and 5 <= max(abs(x - fx), abs(y - fy))]
         if spots:
-            self.male = {'pos': random.choice(spots), 'heading': 0}
+            self.male = {'pos': random.choice(spots), 'heading': 0, 'level': self.level}
 
     def male_step(self):
         """The male follows her and faces her, as courting males do (scripted, not simulated)."""
@@ -297,7 +330,7 @@ class World:
             m['heading'] = DIRS.index((dx, dy))
         if max(abs(fx - mx), abs(fy - my)) > 2 and random.random() < 0.6:
             nx, ny = mx + dx, my + dy
-            if self.blocked(nx, ny):
+            if self.blocked(nx, ny, m['level']):
                 return
             m['pos'] = (nx, ny)
 
@@ -330,6 +363,17 @@ class World:
         if self.clock >= 24:
             self.clock -= 24
             self.day += 1
+        if self.flight:                                  # in the air: its steering neurons bend the course
+            turn = cmd.get('turn', 0.0)
+            self.turning = None if abs(turn) < TURN_HZ else ('left' if turn > 0 else 'right')
+            self.probing = self.eating = False
+            if self.fly_step(-turn * FLY_TURN if self.turning else 0.0):
+                self.doing = f'landed on the {self.place_name()}'
+                self.free_to_walk = True
+                return events + ['landed']
+            self.doing = f'flying to the {self.place_name(self.flight["to"][2])}' + (
+                f', steering {self.turning} (DNa02)' if self.turning else '')
+            return events
         self.probing = eat_hz >= FEED_HZ                 # the feeding command reaches its mouth
         if run_hz >= ESCAPE_HZ:                          # the escape neuron fired: it jumps, threat or not
             self.jump()
@@ -380,7 +424,7 @@ class World:
             self.doing = ('walking backward (moonwalker neurons, MDN)' if self.motor == 'back' else
                           'walking forward (DNp09 command)')
             return events + [self.motor]
-        food_here = [p for p in [self.fly] + self.around() if p in self.items and self.items[p][0] != 'bitter']
+        food_here = [p for p in [self.fly] + self.around() if self.here(p) and self.items[p][0] != 'bitter']
         if self.gave_up:
             self.gave_up -= 1
             food_here = []                 # it has given up on food for now
@@ -440,6 +484,10 @@ class World:
                     self.doing = (f'following the {name} smell (it learned it means food)' if v > 0 else
                                   f'avoiding the {name} smell (it learned it means pain)')
                     return events + ['seek_smell' if v > 0 else 'avoid_smell']
+        if (self.surfaces and self.free_to_walk and not self.contact() and not self.touch
+                and random.random() < TAKE_OFF_CHANCE and self.take_off()):
+            self.doing = 'taking off on its own (scripted: the model has no take-off neurons)'
+            return events + ['take_off']
         if self.gave_up:
             self.doing = 'walking away (gave up)'
         elif self.probing and not self.contact():
@@ -466,7 +514,7 @@ class World:
     def give_up(self):
         """Too frustrated: turn away from the food it can't have and walk off for a while."""
         self.gave_up = GIVE_UP_FOR
-        food = [p for p in self.around() if p in self.items]
+        food = [p for p in self.around() if self.here(p)]
         if food:
             fx, fy = self.fly
             away = (fx - food[0][0], fy - food[0][1])
@@ -477,6 +525,8 @@ class World:
 
     def step(self):
         """One walking step between brain updates. It stops on anything new so the brain can react."""
+        if self.flight:
+            return False
         if self.motor and not self.escaped:          # a command neuron walks it, even if it was standing
             dx, dy = DIRS[self.heading]
             self.move(*((-dx, -dy) if self.motor == 'back' else (dx, dy)))
@@ -515,7 +565,7 @@ class World:
 
     def flee_bitter(self):
         fx, fy = self.fly
-        bad = [p for p in [self.fly] + self.around() if p in self.items and self.items[p][0] == 'bitter']
+        bad = [p for p in [self.fly] + self.around() if self.here(p) and self.items[p][0] == 'bitter']
         bx = sum(p[0] for p in bad) / len(bad)
         by = sum(p[1] for p in bad) / len(bad)
         best = max(range(8), key=lambda k: (fx + DIRS[k][0] - bx) ** 2 + (fy + DIRS[k][1] - by) ** 2
@@ -523,7 +573,75 @@ class World:
         self.heading = best
         self.move(*DIRS[best])
 
+    def place_name(self, level=None):
+        level = self.level if level is None else level
+        return self.surfaces[level - 1]['name'] if level else 'floor'
+
+    def height(self):
+        """How high its body is now, in cells."""
+        return self.flight['z'] if self.flight else self.ground()
+
+    def landing(self, px, py):
+        """Where it comes down near (px, py): the highest surface under that spot, else the nearest free floor."""
+        px, py = int(min(max(px, 0), self.w - 1)), int(min(max(py, 0), self.h - 1))
+        for lv in sorted(range(1, len(self.surfaces) + 1), key=lambda k: -self.surfaces[k - 1]['z']):
+            if not self.blocked(px, py, lv):
+                return px, py, lv
+        for r in range(0, 400, 4):
+            for dx, dy in [(0, 0)] if r == 0 else [(r, 0), (-r, 0), (0, r), (0, -r), (r, r), (-r, -r), (r, -r), (-r, r)]:
+                if not self.blocked(px + dx, py + dy, 0):
+                    return px + dx, py + dy, 0
+        return (*self.fly, self.level)
+
+    def take_off(self):
+        """Fly somewhere else in the room: onto a raised surface or a far spot on the floor."""
+        fx, fy = self.fly
+        for _ in range(80):
+            lv = random.randrange(len(self.surfaces) + 1)
+            x0, y0, x1, y1 = self.surfaces[lv - 1]['rect'] if lv else (0, 0, self.w, self.h)
+            p = (random.randrange(x0, x1), random.randrange(y0, y1))
+            if lv != self.level or math.hypot(p[0] - fx, p[1] - fy) > 150:
+                if not self.blocked(*p, lv):
+                    break
+        else:
+            return False
+        z0, z1 = self.ground(), self.ground(lv)
+        d = math.hypot(p[0] - fx, p[1] - fy)
+        self.flight = {'x': float(fx), 'y': float(fy), 'z': z0, 'z0': z0, 'to': (*p, lv), 'done': 0.0,
+                       'arc': min(60 + 0.25 * d, 300), 'ang': math.atan2(p[1] - fy, p[0] - fx)}
+        self.trail.clear()
+        self.eating = self.probing = False
+        return True
+
+    def fly_step(self, turn=0.0):
+        """50 ms of flight toward its landing spot; a turn (radians) swings that spot round it. True when it lands."""
+        f = self.flight
+        tx, ty, lv = f['to']
+        if turn:
+            vx, vy = tx - f['x'], ty - f['y']
+            c, s_ = math.cos(turn), math.sin(turn)
+            f['to'] = tx, ty, lv = self.landing(f['x'] + vx * c - vy * s_, f['y'] + vx * s_ + vy * c)
+        left = math.hypot(tx - f['x'], ty - f['y'])
+        if left <= FLY_SPEED:
+            self.flight = None
+            self.fly, self.level = (tx, ty), lv
+            self.heading = round(f['ang'] / (math.pi / 4)) % 8      # DIRS run clockwise on a y-down map, like atan2 here
+            return True
+        f['ang'] = math.atan2(ty - f['y'], tx - f['x'])
+        f['x'] += (tx - f['x']) / left * FLY_SPEED
+        f['y'] += (ty - f['y']) / left * FLY_SPEED
+        f['done'] += FLY_SPEED
+        k = f['done'] / (f['done'] + left - FLY_SPEED)
+        z1 = self.ground(lv)
+        f['z'] = min(1300.0, f['z0'] + (z1 - f['z0']) * k + (f['arc'] + abs(z1 - f['z0']) * 0.3) * math.sin(math.pi * k))   # ponytail: ceiling height in cells is the bedroom's
+        self.fly = (int(f['x']), int(f['y']))
+        return False
+
     def jump(self):
+        self.shadow = None
+        self.escaped = 6
+        if self.surfaces and not self.flight and self.take_off():   # in the room the escape jump is a take-off
+            return
         fx, fy = self.fly
         spots = [(x, y) for x in range(fx - 12, fx + 13) for y in range(fy - 12, fy + 13)
                  if not self.blocked(x, y) and 6 <= abs(x - fx) + abs(y - fy) <= 12]
@@ -706,7 +824,7 @@ class Arena(Widget):
                 elif p in w.glass:
                     out.append('▒▒', f'{CYAN} on #003a4a')
                 elif p in w.items:
-                    kind, amount = w.items[p]
+                    kind, amount = w.items[p][:2]
                     icon, floor = FOOD[kind][1], FOOD[kind][2]
                     out.append(icon if amount > FOOD_UNITS // 4 else '░░', f'{FOOD_COLOUR[kind]} on {floor}')
                 elif p in trail:

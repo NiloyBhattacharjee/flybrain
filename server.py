@@ -70,7 +70,7 @@ def main():
             print('No eyes (pip install flyvis to add them):', e, flush=True)
     sim = Sim(brain, eyes)
     pos = positions3d(brain.ids)
-    init = {'type': 'init', 'w': sim.world.w, 'h': sim.world.h, 'cell_m': room.CELL_M, 'n': brain.n,
+    init = {'type': 'init', 'w': sim.world.w, 'h': sim.world.h, 'cell_m': room.CELL_M, 'surfaces': [[x['name'], x['z'], *x['rect']] for x in sim.world.surfaces], 'n': brain.n,
             'pos': np.round(pos, 3).ravel().tolist(), 'cat': sim.cat.tolist(),
             'region': sim.region.tolist(), 'stim': [[k, l, kind] for k, l, _, kind in STIM],
             'drugs': [[k, l, what] for k, l, *_, what in DRUGS], 'lesions': [list(x) for x in LESIONS]}

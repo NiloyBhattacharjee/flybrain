@@ -84,6 +84,10 @@ var brain_touched := false
 var brain_mode := false   # B: the brain fills the screen, stimulation controls on the left
 var stim_buttons := {}
 var fly_cam: Camera3D
+var eye_vps := []         # what each eye sees (left, right): two small cameras on its head, streamed to the brain
+var eye_cams := []
+const EYE_PX := 64
+const EYE_YAW := 0.96     # each eye looks 55 degrees out from straight ahead; 120 degrees wide
 var brain_pos := PackedVector3Array()
 var sel_neuron := -1
 var drug_buttons := {}
@@ -120,6 +124,7 @@ func _ready() -> void:
     male.visible = false
     build_threat()
     build_ui()
+    build_eyes()
     tcp.connect_to_host(HOST, PORT)
 
 
@@ -127,6 +132,7 @@ func _ready() -> void:
 func _process(delta: float) -> void:
     poll(delta)
     animate(delta)
+    update_eyes()
     if test_mode and connected and not st.is_empty():
         run_test(delta)
 
@@ -609,6 +615,11 @@ func on_events(m: Dictionary) -> void:
 
 func on_state(m: Dictionary) -> void:
     st = m
+    send_eyes()
+    if m.get("vision") == null:
+        ui.eyes_btn.text = "no eye model on the server"
+    else:
+        ui.eyes_btn.text = "close its eyes" if m["vision"] else "open its eyes"
     sync_things(m)
     for i in m["lit"]:
         brain_glow[int(i)] = 1.0
@@ -882,6 +893,8 @@ func _unhandled_input(event: InputEvent) -> void:
             toggle_brain_mode()
         elif event.keycode == KEY_C:
             toggle_charts()
+        elif event.keycode == KEY_I:
+            ui.eyes_frame.visible = not ui.eyes_frame.visible
         elif event.keycode == KEY_F:
             free_cam = false
             follow = not follow
@@ -1001,6 +1014,55 @@ func build_brain(pos: Array, cats: Array, regions: Array) -> void:
     fly_cam.current = true
     ui.fly_view.texture = fvp.get_texture()
     ui.chart_fly.texture = fvp.get_texture()
+
+
+# ------------------------------------------------------------------ its eyes
+func build_eyes() -> void:
+    # its eyes see a lit lab: a bright sky above and a pale haze in the distance, so objects stand out dark
+    # against it (the game's black void is for us). Same arena, same lights otherwise.
+    var env: Environment = world_env.duplicate()
+    env.background_color = Color("#8e8e94")
+    env.fog_light_color = Color("#8e8e94")
+    env.ambient_light_energy = 1.1
+    for n in fly.find_children("*", "VisualInstance3D", true, false):
+        n.layers = 2
+    for k in 2:
+        var vp := SubViewport.new()
+        vp.size = Vector2i(EYE_PX, EYE_PX)
+        vp.world_3d = get_viewport().world_3d
+        vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+        add_child(vp)
+        var cam := Camera3D.new()
+        cam.fov = 120
+        cam.near = 0.02
+        cam.far = 80.0
+        cam.environment = env
+        cam.cull_mask = 1                                      # not its own body (layer 2): its legs would fill the lower view
+        vp.add_child(cam)
+        cam.current = true
+        eye_vps.append(vp)
+        eye_cams.append(cam)
+        ui.eye_views[k].texture = vp.get_texture()
+
+
+func update_eyes() -> void:
+    for k in 2:
+        var side := -1.0 if k == 0 else 1.0                    # +z is its right
+        var local := Transform3D(Basis(Vector3.UP, -(PI / 2 + side * EYE_YAW)), Vector3(0.34, 0.38, side * 0.07))
+        eye_cams[k].global_transform = (fly.global_transform * local).orthonormalized()
+
+
+func send_eyes() -> void:
+    # one picture per eye for each 50 ms brain step, whatever the frame rate, so a slow brain doesn't see
+    # bigger jumps between pictures than its own time allows
+    if not st.get("vision", false):
+        return
+    var pics := []
+    for vp in eye_vps:
+        var img: Image = vp.get_texture().get_image()
+        img.convert(Image.FORMAT_L8)                           # its eyes see brightness, not colour
+        pics.append(Marshalls.raw_to_base64(img.get_data()))
+    send({"cmd": "eyes", "w": EYE_PX, "h": EYE_PX, "l": pics[0], "r": pics[1]})
 
 
 # ------------------------------------------------------------------ UI: quiet, monochrome
@@ -1344,6 +1406,32 @@ func build_ui() -> void:
     ui.why = rich(13)
     ui.why.add_theme_color_override("default_color", Color("#c4c4ca"))
     bbox.add_child(ui.why)
+    # what its eyes see (I): the two pictures sent to its optic lobes, in grey like the brain gets them
+    ui.eyes_frame = glass_panel()
+    ui.eyes_frame.add_theme_stylebox_override("panel", flat("#0c0c10f2", LINE, 4, 10))
+    ui.eyes_frame.position = Vector2(274, 520)
+    ui.eyes_frame.visible = false
+    root.add_child(ui.eyes_frame)
+    var ev := VBoxContainer.new()
+    ev.add_theme_constant_override("separation", 6)
+    ui.eyes_frame.add_child(ev)
+    ev.add_child(caps("What its eyes see"))
+    var eh := HBoxContainer.new()
+    ev.add_child(eh)
+    var grey := ShaderMaterial.new()
+    grey.shader = Shader.new()
+    grey.shader.code = "shader_type canvas_item; void fragment() { float l = dot(texture(TEXTURE, UV).rgb, vec3(0.299, 0.587, 0.114)); COLOR = vec4(vec3(l), 1.0); }"
+    ui.eye_views = []
+    for k in 2:
+        var t := TextureRect.new()
+        t.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+        t.custom_minimum_size = Vector2(160, 160)
+        t.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+        t.material = grey
+        eh.add_child(t)
+        ui.eye_views.append(t)
+    ui.eyes_btn = button("close its eyes", func(): send({"cmd": "vision"}))
+    ev.add_child(ui.eyes_btn)
     # centre: status and a quiet mission notice
     ui.status = label("waking the brain", DIM, 16)
     ui.status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1788,6 +1876,16 @@ func run_test(delta: float) -> void:
         if test_t >= 14.0:
             get_tree().quit()
         return
+    if "eyesbrain" in OS.get_cmdline_user_args():       # Brain mode with its eyes open: a male walks around it
+        if test_t - delta < 0.5 and test_t >= 0.5:
+            toggle_brain_mode()
+            ui.eyes_frame.visible = true
+            send({"cmd": "action", "name": "male"})
+        if test_t - delta < 7.0 and test_t >= 7.0 and test_shots.size() > 0:
+            get_viewport().get_texture().get_image().save_png(test_shots[0])
+        if test_t >= 7.5:
+            get_tree().quit()
+        return
     if "brainmode" in OS.get_cmdline_user_args():
         if test_t - delta < 1.0 and test_t >= 1.0:
             toggle_brain_mode()
@@ -1826,6 +1924,8 @@ func run_test(delta: float) -> void:
                 get_viewport().get_texture().get_image().save_png(test_shots[0])
             get_tree().quit()
         return
+    if "eyes" in OS.get_cmdline_user_args() and test_t - delta < 0.3 and test_t >= 0.3:
+        ui.eyes_frame.visible = true
     if "close" in OS.get_cmdline_user_args():          # a low close-up on the fly, to see its legs and wings
         cam_dist = 6.0
         cam_pitch = 0.3
@@ -1843,7 +1943,10 @@ func run_test(delta: float) -> void:
             send(s[1])
     if test_t - delta < 7.0 and test_t >= 7.0 and test_shots.size() > 0:
         get_viewport().get_texture().get_image().save_png(test_shots[0])
+        for k in eye_vps.size():
+            eye_vps[k].get_texture().get_image().save_png(test_shots[0].replace(".png", "_eye%d.png" % k))
     if test_t - delta < 10.3 and test_t >= 10.3 and test_shots.size() > 1:
         get_viewport().get_texture().get_image().save_png(test_shots[1])
     if test_t >= 11.0:
+        print("test done: brain ran %.1fx slower than real time, eyes %s" % [float(st["slow"]), str(st.get("vision"))])
         get_tree().quit()

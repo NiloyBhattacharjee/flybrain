@@ -5,8 +5,10 @@ walks. Uses the same world rules as the terminal Lab (lab.World) and the same br
 """
 import csv
 import os
+import base64
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -19,7 +21,8 @@ from fastbrain import W_SYN
 
 SENSES = {'sugar': ['LB3c'], 'bitter': BITTER, 'salt': ['LB3d'], 'water': ['LB3a'], 'touch': TOUCH,
           'shadow': ['LPLC2'], 'fruity': FRUITY, 'musty': MUSTY, 'vinegar': VINEGAR, 'cva': CVA,
-          'heat': TEMP_TYPES['heat'], 'cold': TEMP_TYPES['cold']}
+          'heat': TEMP_TYPES['heat'], 'cold': TEMP_TYPES['cold'],
+          'sight': ['L1', 'L2', 'Mi1', 'Tm3', 'Tm1', 'Tm2', 'T4a', 'T4b', 'T4c', 'T4d', 'T5a', 'T5b', 'T5c', 'T5d']}
 MISSIONS = [  # id, title, how, points
     ('feed', 'Feed the fly', 'Give it sugar and let it eat 10 bites.', 100),
     ('scare', 'Make it run', 'Scare it with a shadow until it jumps away.', 100),
@@ -102,8 +105,11 @@ REGIONS = ['optic', 'central', 'sensory', 'visual_projection', 'ascending', 'des
 
 
 class Sim:
-    def __init__(self, brain):
+    def __init__(self, brain, eyes=None):
         self.b, self.world = brain, World()
+        self.eyes, self.sight, self.eye_job, self.eye_hz = eyes, None, None, None    # vision.Eyes: Godot sends what each eye sees
+        self.vision = eyes is not None
+        self.pool = ThreadPoolExecutor(1)
         v = valence.load()
         self.val = v
         n = brain.n
@@ -144,7 +150,11 @@ class Sim:
                            'optic_l': np.flatnonzero(optic & (brain.side == 'left')),
                            'optic_r': np.flatnonzero(optic & (brain.side == 'right'))}
         drive = [t.split('@')[0] for k, ts in self.stim_types.items() if k not in TEACHING for t in ts]
-        brain.live_start(list(dict.fromkeys(SENSOR_TYPES + drive + MALE_SMELLS + SLEEP_DRIVE + MORNING + EVENING)))
+        brain.live_start(list(dict.fromkeys(SENSOR_TYPES + drive + MALE_SMELLS + SLEEP_DRIVE + MORNING + EVENING
+                                            + (eyes.types if eyes else []))))
+        if eyes:
+            slot = {int(t): k for k, t in enumerate(brain.targets)}
+            self.eye_slots = np.array([slot[int(c)] for c in eyes.cells])
 
     def idx(self, t):
         """Neurons of a type; 'TYPE@left' / 'TYPE@right' for one side."""
@@ -183,6 +193,14 @@ class Sim:
                 w.keep_awake = not w.keep_awake
             elif name == 'pause':
                 self.paused = not self.paused
+        elif cmd == 'eyes' and self.eyes:                              # one picture per eye, 8-bit grey
+            h, wd = int(c['h']), int(c['w'])
+            self.sight = [np.frombuffer(base64.b64decode(c[k]), np.uint8).reshape(h, wd) / 255.0 for k in ('l', 'r')]
+        elif cmd == 'vision' and self.eyes:
+            self.vision = not self.vision
+            self.eye_hz = None
+            self.note_event('Eyes open: the optic lobes see the arena.' if self.vision else
+                            'Eyes closed: no light reaches the optic lobes.')
         elif cmd == 'scene' and name in SCENE_NOTE:
             w.scene(name)
             self.note = SCENE_NOTE[name]
@@ -302,7 +320,14 @@ class Sim:
                     senses[t] = 150.0
                 elif mode == 'silenced':
                     senses.pop(t, None)
-        rates = b.live_step(senses, CHUNK_MS, *teach)
+        if self.eye_job is not None:                                       # last step's pictures, seen while the brain ran
+            hz = self.eye_job.result()
+            self.eye_hz = hz if hz is not None and self.vision else self.eye_hz
+            self.eye_job = None
+        if self.vision and self.sight is not None:
+            self.eye_job = self.pool.submit(self.eyes.step, *self.sight, CHUNK_MS / 1000)
+        extra = (self.eye_slots, self.eye_hz) if self.vision and self.eye_hz is not None else None
+        rates = b.live_step(senses, CHUNK_MS, *teach, extra=extra)
         self.rates = rates
         if self.pins:
             self.rec.append((self.t, {i: round(float(rates[i])) for i in self.pins}))
@@ -337,6 +362,7 @@ class Sim:
             'fly': list(w.fly), 'heading': w.heading, 'doing': w.doing, 'eating': w.eating,
             'escaped': w.escaped, 'mouth': w.mouth_blocked, 'walking': w.walking, 'speed': SPEEDS[self.speed][0],
             'shadow': -1.0 if w.shadow is None else round(w.loom(), 2), 'keep': w.keep_scaring,
+            'vision': self.vision if self.eyes else None,
             'eat': round(eat), 'run': round(run), 'joy': round(self.joy, 3), 'hurt': round(self.hurt, 3),
             'frus': round(w.frustration, 3), 'gave_up': bool(w.gave_up),
             'values': {k: round(x, 3) for k, x in self.values.items()}, 'teach': list(teach),

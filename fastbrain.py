@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 try:
     from numba import njit
-    _jit = njit(cache=True)
+    _jit = njit(cache=True, nogil=True)        # nogil: the eye model runs in a thread alongside
 except ImportError:                             # Android: no numba, the step loop is fastcore.c
     njit = None
     _jit = lambda f: f
@@ -235,8 +235,9 @@ class FastBrain(Atlas):
         """Advance `steps` of 0.1 ms. rates: per-target Hz (aligned with self.targets). Returns spike counts."""
         counts = np.zeros(self.n, np.int64)
         p = np.zeros(len(self.targets)) if rates is None else np.asarray(rates, float) * DT / 1000 * self.input_gain
+        on = np.flatnonzero(p > 0)                                   # only driven inputs: 45,000 eye cells are mostly quiet
         self.na = _simulate(steps, self.step_n, self.u, self.g, self.a, self.ea, self.ka, self.tau_a, self.ainc, self.last, self.rfc, self.tupd, self.ptr, self.post, self.w, self.gain,
-                            self.targets, p, self.A, self.na, self.active, self.ring, self.ring_len, self.spk, counts)
+                            self.targets[on], p[on], self.A, self.na, self.active, self.ring, self.ring_len, self.spk, counts)
         self.step_n += steps
         return counts
 
@@ -398,11 +399,14 @@ class FastBrain(Atlas):
         self.targets = np.concatenate(parts).astype(np.int64) if parts else np.array([], np.int64)
         self.rfc[self.targets] = 0
 
-    def live_step(self, rates, ms_run=50, reward=0.0, punish=0.0):
+    def live_step(self, rates, ms_run=50, reward=0.0, punish=0.0, extra=None):
+        """rates: {type: Hz}. extra: (target slots, Hz) for single neurons, e.g. eye cells column by column."""
         r = np.zeros(len(self.targets))
         for t, hz in rates.items():
             if t in self.slices:                                         # inputs this brain isn't wired for are ignored
                 r[self.slices[t]] = hz
+        if extra is not None:
+            r[extra[0]] = extra[1]
         counts = self.run(round(ms_run / DT), r)
         if hasattr(self, 'ls'):
             self.learn(counts > 0, reward, punish)

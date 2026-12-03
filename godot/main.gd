@@ -50,6 +50,11 @@ var last_fly := Vector2(-1, -1)
 var nodes := {}          # "kind:x:y" -> Node3D for items, glass and rocks
 var shadow_disc: MeshInstance3D
 var bird: Node3D
+var rim: DirectionalLight3D
+var grid_node: MeshInstance3D
+var room: Node3D
+var room_s := 0.0          # game units per metre when the fly lives in the bedroom; 0 = the plain arena
+var lamps := []            # [light or material, full energy]: on at night, off by day
 
 var brain_mm: MultiMesh      # every neuron: solid, dim specks
 var brain_spark: MultiMesh   # firing neurons only: bright, additive, on top
@@ -262,7 +267,7 @@ func build_world() -> void:
     key.light_energy = 1.25
     key.shadow_enabled = true
     add_child(key)
-    var rim := DirectionalLight3D.new()
+    rim = DirectionalLight3D.new()
     rim.rotation_degrees = Vector3(-20, 200, 0)
     rim.light_energy = 0.35
     add_child(rim)
@@ -292,6 +297,7 @@ void fragment() {
     var plane := PlaneMesh.new()
     plane.size = Vector2(240, 240)
     var g := mesh_node(plane, grid)
+    grid_node = g
     g.position.y = -0.01
     add_child(g)
     arena = Node3D.new()
@@ -302,6 +308,8 @@ void fragment() {
 func build_arena() -> void:
     for c in arena.get_children():
         c.queue_free()
+    if room_s > 0.0:                                            # the bedroom floor is the arena
+        return
     var floor_m := mat("#0b0b0e", 1.0, 0.0, 1.0, 0.0, true)   # unlit: stays near-black, like empty space
     var plane := PlaneMesh.new()
     plane.size = Vector2(W, H)
@@ -312,6 +320,419 @@ func build_arena() -> void:
         var n := mesh_node(box(e[0]), edge)
         n.position = e[1]
         arena.add_child(n)
+
+
+# ------------------------------------------------------------------ the bedroom, at true scale
+# Built in metres inside a node scaled to game units (1 unit = 1 cell = 2 mm), so the fly keeps its real size.
+# x across the room, z from the window wall (-) to the door wall (+), origin in the middle of the floor.
+# room.py holds the footprints its feet can't cross: keep the furniture here on those same spots.
+const RW := 4.0
+const RD := 3.6
+const RH := 2.7
+
+
+func room_clamp(p: Vector3) -> Vector3:
+    var m := 0.03 * room_s
+    return Vector3(clampf(p.x, -RW / 2 * room_s + m, RW / 2 * room_s - m), clampf(p.y, 0.3, RH * room_s - m),
+                   clampf(p.z, -RD / 2 * room_s + m, RD / 2 * room_s - m))
+
+
+func put(mesh: Mesh, pos: Vector3, m: Material, parent: Node3D = null, shadow := true) -> MeshInstance3D:
+    var n := mesh_node(mesh, m)
+    n.position = pos
+    if not shadow:
+        n.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+    (parent if parent != null else room).add_child(n)
+    return n
+
+
+func round_cyl(r_top: float, r_bot: float, h: float) -> CylinderMesh:
+    var c := cyl(r_top, r_bot, h)
+    c.radial_segments = 32
+    return c
+
+
+func rod(a: Vector3, b: Vector3, r: float, m: Material, parent: Node3D = null) -> MeshInstance3D:
+    var n := put(cyl(r, r, a.distance_to(b)), (a + b) / 2.0, m, parent)
+    n.quaternion = Quaternion(Vector3.UP, (b - a).normalized())
+    return n
+
+
+func tex_mat(img: Image, rough: float, uv := Vector3.ONE) -> StandardMaterial3D:
+    img.generate_mipmaps()
+    var m := StandardMaterial3D.new()
+    m.albedo_texture = ImageTexture.create_from_image(img)
+    m.roughness = rough
+    m.uv1_scale = uv
+    m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+    return m
+
+
+func wood_img(base: Color, seed_: int) -> Image:
+    var rng := RandomNumberGenerator.new()
+    rng.seed = seed_
+    var img := Image.create_empty(256, 256, false, Image.FORMAT_RGB8)
+    img.fill(base)
+    for i in 90:
+        img.fill_rect(Rect2i(0, rng.randi_range(0, 255), 256, rng.randi_range(1, 2)), base.darkened(rng.randf_range(0.05, 0.22)))
+    return img
+
+
+func floor_img() -> Image:
+    # oak planks: 14 across 2 m (about 14 cm wide), random lengths, tiles seamlessly
+    var rng := RandomNumberGenerator.new()
+    rng.seed = 7
+    var img := Image.create_empty(1024, 1024, false, Image.FORMAT_RGB8)
+    for c in 14:
+        var x := c * 1024 / 14
+        var wd := (c + 1) * 1024 / 14 - x
+        var y := -rng.randi_range(0, 1023)
+        while y < 1024:
+            var length := rng.randi_range(360, 820)
+            var col := Color.from_hsv(rng.randf_range(0.075, 0.1), rng.randf_range(0.32, 0.44), rng.randf_range(0.58, 0.72))
+            var grain := []
+            for g in 14:
+                grain.append([rng.randi_range(0, wd - 1), rng.randf_range(0.04, 0.16)])
+            for off in [0, 1024, -1024]:                      # wrap top and bottom so the tile repeats
+                var y0: int = y + off
+                img.fill_rect(Rect2i(x, y0, wd, length), col)
+                for g in grain:
+                    img.fill_rect(Rect2i(x + g[0], y0, 1, length), col.darkened(g[1]))
+                img.fill_rect(Rect2i(x, y0, 2, length), col.darkened(0.45))
+                img.fill_rect(Rect2i(x, y0, wd, 2), col.darkened(0.45))
+            y += length
+    return img
+
+
+func curtain_mesh() -> ArrayMesh:
+    # a linen panel gathered into folds
+    var pm := PlaneMesh.new()
+    pm.size = Vector2(0.42, 1.43)
+    pm.orientation = PlaneMesh.FACE_Z
+    pm.subdivide_width = 40
+    var arr := pm.get_mesh_arrays()
+    var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+    var nrm: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
+    var k := TAU / 0.09
+    for i in v.size():
+        var p := v[i]
+        p.z = sin(p.x * k) * 0.022
+        v[i] = p
+        nrm[i] = Vector3(-cos(p.x * k) * 0.022 * k, 0.0, 1.0).normalized()
+    arr[Mesh.ARRAY_VERTEX] = v
+    arr[Mesh.ARRAY_NORMAL] = nrm
+    arr[Mesh.ARRAY_TANGENT] = null
+    var m := ArrayMesh.new()
+    m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+    return m
+
+
+func lamp_mat(color: String, glow: float) -> StandardMaterial3D:
+    var m := mat(color, 0.6, 0.0, 1.0, glow)
+    m.cull_mode = BaseMaterial3D.CULL_DISABLED
+    lamps.append([m, glow])
+    return m
+
+
+func lamp(l: Light3D, pos: Vector3, energy: float, color: String) -> void:
+    l.position = pos * room_s
+    l.light_color = Color(color)
+    l.light_energy = energy
+    lamps.append([l, energy])
+    add_child(l)
+
+
+func build_room(s: float) -> void:
+    room_s = s
+    grid_node.visible = false
+    world_env.fog_enabled = false
+    eye_env.fog_density = 0.0015                       # its eyes: the far side of the room fades, the near side is sharp
+    for c in eye_cams:
+        c.far = 6000.0
+    cam.far = 6000.0
+    cam_dist = 36.0
+    sun.rotation_degrees = Vector3(-32, 160, 0)         # low, in through the window
+    sun.directional_shadow_max_distance = 3000.0
+    rim.light_energy = 0.12
+    room = Node3D.new()
+    room.scale = Vector3.ONE * s
+    add_child(room)
+    var hx := RW / 2
+    var hz := RD / 2
+    var t := 0.1
+    var wall := mat("#ebe7e0", 0.92)
+    var trim := mat("#f4f3ef", 0.45)
+    var oak := tex_mat(wood_img(Color("#c9a57c"), 11), 0.55)
+    var walnut := tex_mat(wood_img(Color("#5a3d2b"), 21), 0.5)
+    var white_lam := mat("#eeece7", 0.35)
+    var metal := mat("#2b2c2f", 0.35, 0.85)
+    var brushed := mat("#b8babd", 0.32, 0.8)
+    var linen := mat("#f2efe9", 0.95)
+    var duvet := mat("#8e9b8a", 0.95)
+    # floor, ceiling, walls (the window wall has a 1.2 x 1.3 m opening, sill at 90 cm)
+    var fl := PlaneMesh.new()
+    fl.size = Vector2(RW, RD)
+    put(fl, Vector3.ZERO, tex_mat(floor_img(), 0.5, Vector3(RW / 2, RD / 2, 1)), null, false)
+    put(box(Vector3(RW + 2 * t, t, RD + 2 * t)), Vector3(0, RH + t / 2, 0), mat("#f6f4f0", 0.95))
+    put(box(Vector3(t, RH, RD + 2 * t)), Vector3(-hx - t / 2, RH / 2, 0), wall)
+    put(box(Vector3(t, RH, RD + 2 * t)), Vector3(hx + t / 2, RH / 2, 0), wall)
+    put(box(Vector3(RW + 2 * t, RH, t)), Vector3(0, RH / 2, hz + t / 2), wall)
+    var wx0 := 0.3
+    var wx1 := 1.5
+    var wy0 := 0.9
+    var wy1 := 2.2
+    var wcx := (wx0 + wx1) / 2
+    var ww := wx1 - wx0
+    var wh := wy1 - wy0
+    var bz := -hz - t / 2
+    put(box(Vector3(wx0 + hx, RH, t)), Vector3((-hx + wx0) / 2, RH / 2, bz), wall)
+    put(box(Vector3(hx - wx1, RH, t)), Vector3((wx1 + hx) / 2, RH / 2, bz), wall)
+    put(box(Vector3(ww, wy0, t)), Vector3(wcx, wy0 / 2, bz), wall)
+    put(box(Vector3(ww, RH - wy1, t)), Vector3(wcx, (RH + wy1) / 2, bz), wall)
+    for e in [[Vector3(RW, 0.08, 0.012), Vector3(0, 0.04, -hz + 0.006)], [Vector3(RW, 0.08, 0.012), Vector3(0, 0.04, hz - 0.006)],
+              [Vector3(0.012, 0.08, RD), Vector3(-hx + 0.006, 0.04, 0)], [Vector3(0.012, 0.08, RD), Vector3(hx - 0.006, 0.04, 0)]]:
+        put(box(e[0]), e[1], trim)                                          # skirting boards
+    # door and light switch
+    var dx := -0.6
+    put(box(Vector3(0.9, 2.05, 0.04)), Vector3(dx, 1.025, hz - 0.02), mat("#f1efea", 0.4))
+    put(box(Vector3(0.07, 2.1, 0.02)), Vector3(dx - 0.485, 1.05, hz - 0.01), trim)
+    put(box(Vector3(0.07, 2.1, 0.02)), Vector3(dx + 0.485, 1.05, hz - 0.01), trim)
+    put(box(Vector3(1.04, 0.07, 0.02)), Vector3(dx, 2.115, hz - 0.01), trim)
+    put(box(Vector3(0.13, 0.018, 0.018)), Vector3(dx + 0.32, 1.0, hz - 0.07), brushed)
+    put(box(Vector3(0.08, 0.08, 0.01)), Vector3(dx + 0.62, 1.15, hz - 0.005), trim)
+    # window: frame, mullion, glass, sill, curtains on a rod
+    var frame := mat("#f5f5f3", 0.4)
+    put(box(Vector3(ww, 0.05, 0.08)), Vector3(wcx, wy1 - 0.025, bz), frame)
+    put(box(Vector3(ww, 0.05, 0.08)), Vector3(wcx, wy0 + 0.025, bz), frame)
+    put(box(Vector3(0.05, wh, 0.08)), Vector3(wx0 + 0.025, (wy0 + wy1) / 2, bz), frame)
+    put(box(Vector3(0.05, wh, 0.08)), Vector3(wx1 - 0.025, (wy0 + wy1) / 2, bz), frame)
+    put(box(Vector3(0.045, wh, 0.07)), Vector3(wcx, (wy0 + wy1) / 2, bz), frame)
+    put(box(Vector3(ww, wh, 0.004)), Vector3(wcx, (wy0 + wy1) / 2, bz), mat("#ffffff", 0.05, 0.0, 0.08), null, false)
+    put(box(Vector3(ww + 0.16, 0.03, 0.17)), Vector3(wcx, wy0 - 0.015, -hz + 0.035), mat("#f4f3f0", 0.3))
+    rod(Vector3(wx0 - 0.35, 2.4, -hz + 0.08), Vector3(wx1 + 0.35, 2.4, -hz + 0.08), 0.012, metal)
+    var cm := mat("#d9d3c7", 0.95)
+    cm.cull_mode = BaseMaterial3D.CULL_DISABLED
+    for cx in [wx0 - 0.075, wx1 + 0.075]:
+        put(curtain_mesh(), Vector3(cx, 2.38 - 1.43 / 2, -hz + 0.075), cm)
+    # double bed, 140 x 200: walnut frame on legs (the fly can walk underneath), headboard, duvet, pillows
+    var bx := -1.2
+    var bzc := -hz + 0.06 + 1.02
+    put(box(Vector3(1.5, 1.0, 0.06)), Vector3(bx, 0.6, -hz + 0.03), mat("#6d6a66", 0.95))
+    put(box(Vector3(1.5, 0.25, 2.04)), Vector3(bx, 0.225, bzc), walnut)
+    for sx in [-0.7, 0.7]:
+        for sz in [-0.97, 0.97]:
+            put(round_cyl(0.03, 0.025, 0.1), Vector3(bx + sx, 0.05, bzc + sz), walnut)
+    put(box(Vector3(1.4, 0.22, 2.0)), Vector3(bx, 0.46, bzc - 0.01), linen)
+    var dz0 := -1.2
+    var dz1 := bzc + 1.04
+    var dzc := (dz0 + dz1) / 2
+    put(box(Vector3(1.46, 0.035, dz1 - dz0)), Vector3(bx, 0.5875, dzc), duvet)
+    put(box(Vector3(0.02, 0.27, dz1 - dz0)), Vector3(bx - 0.735, 0.47, dzc), duvet)
+    put(box(Vector3(0.02, 0.27, dz1 - dz0)), Vector3(bx + 0.735, 0.47, dzc), duvet)
+    put(box(Vector3(1.48, 0.27, 0.02)), Vector3(bx, 0.47, dz1), duvet)
+    put(box(Vector3(1.47, 0.05, 0.28)), Vector3(bx, 0.615, dz0 + 0.14), linen)
+    for sx in [-0.34, 0.34]:
+        var p := put(sphere(1.0, 32), Vector3(bx + sx, 0.66, -1.52), linen)
+        p.scale = Vector3(0.31, 0.08, 0.2)
+        p.rotation.x = -0.35
+    # a print above the bed
+    var art := Image.create_empty(150, 100, false, Image.FORMAT_RGB8)
+    art.fill(Color("#e8e3d9"))
+    for yy in 100:
+        for xx in 150:
+            if Vector2(xx - 97, yy - 42).length() < 28:
+                art.set_pixel(xx, yy, Color("#c9a27e"))
+    art.fill_rect(Rect2i(22, 48, 58, 38), Color("#5d6c70"))
+    for xx in 150:
+        art.fill_rect(Rect2i(xx, int(50 + sin(xx * 0.045) * 26), 1, 2), Color("#2d3134"))
+    put(box(Vector3(0.94, 0.64, 0.025)), Vector3(bx, 1.6, -hz + 0.0125), metal)
+    put(box(Vector3(0.88, 0.58, 0.002)), Vector3(bx, 1.6, -hz + 0.026), tex_mat(art, 0.9), null, false)
+    # bedside table and lamp
+    var nx := -0.18
+    var nz := -hz + 0.21
+    put(box(Vector3(0.44, 0.48, 0.4)), Vector3(nx, 0.26, nz), oak)
+    put(box(Vector3(0.42, 0.02, 0.38)), Vector3(nx, 0.01, nz), metal)
+    put(box(Vector3(0.42, 0.004, 0.003)), Vector3(nx, 0.31, nz + 0.2), mat("#3a2c20"))
+    var base := put(sphere(0.07, 24), Vector3(nx, 0.58, nz - 0.03), mat("#cfc7bb", 0.3))
+    base.scale.y = 1.25
+    put(cyl(0.007, 0.007, 0.2), Vector3(nx, 0.74, nz - 0.03), brushed)
+    var shade := round_cyl(0.1, 0.14, 0.18)
+    shade.cap_top = false
+    shade.cap_bottom = false
+    put(shade, Vector3(nx, 0.88, nz - 0.03), lamp_mat("#efe6d6", 0.35), null, false)
+    lamp(OmniLight3D.new(), Vector3(nx, 0.84, nz - 0.03), 3.5, "#ffd6a8")
+    var book := put(box(Vector3(0.15, 0.025, 0.22)), Vector3(nx + 0.1, 0.5125, nz + 0.06), mat("#7a3e34"))
+    book.rotation.y = 0.3
+    # study desk, 120 x 60, 75 cm high, under the window
+    var ddx := 0.9
+    var ddz := -hz + 0.32
+    put(box(Vector3(1.2, 0.03, 0.6)), Vector3(ddx, 0.735, ddz), oak)
+    for sx in [-0.57, 0.57]:
+        for sz in [-0.27, 0.27]:
+            put(box(Vector3(0.04, 0.72, 0.04)), Vector3(ddx + sx, 0.36, ddz + sz), metal)
+    put(box(Vector3(1.1, 0.06, 0.02)), Vector3(ddx, 0.68, ddz - 0.27), metal)
+    # laptop, open
+    var lap := Node3D.new()
+    lap.position = Vector3(0.97, 0.75, -1.42)
+    lap.rotation.y = -0.12
+    room.add_child(lap)
+    put(box(Vector3(0.32, 0.016, 0.22)), Vector3(0, 0.008, 0), brushed, lap)
+    put(box(Vector3(0.28, 0.002, 0.1)), Vector3(0, 0.017, -0.025), mat("#1b1c1e"), lap)
+    var hinge := Node3D.new()
+    hinge.position = Vector3(0, 0.016, -0.11)
+    hinge.rotation.x = -0.32
+    lap.add_child(hinge)
+    put(box(Vector3(0.32, 0.21, 0.008)), Vector3(0, 0.105, -0.004), brushed, hinge)
+    var code := Image.create_empty(128, 84, false, Image.FORMAT_RGB8)
+    code.fill(Color("#1d1f24"))
+    code.fill_rect(Rect2i(0, 0, 22, 84), Color("#2a2d33"))
+    var rng := RandomNumberGenerator.new()
+    rng.seed = 99
+    var cols := ["#c8ccd4", "#8fb3d9", "#c9a27e", "#9cc39a", "#7d828c"]
+    for yy in range(4, 80, 4):
+        var xx := 28 + (rng.randi_range(0, 3) * 6 if rng.randf() < 0.6 else 0)
+        for w in rng.randi_range(1, 5):
+            var ln := rng.randi_range(5, 18)
+            code.fill_rect(Rect2i(xx, yy, ln, 2), Color(cols[rng.randi_range(0, 4)]))
+            xx += ln + 2
+    var scr := mat("#000000", 0.2)
+    scr.emission_enabled = true
+    scr.emission = Color.WHITE
+    scr.emission_texture = ImageTexture.create_from_image(code)
+    put(box(Vector3(0.3, 0.19, 0.001)), Vector3(0, 0.107, 0.0005), scr, hinge, false)
+    # architect desk lamp, with a real spotlight
+    var la := Vector3(0.42, 0.77, -1.64)
+    var lb := Vector3(0.44, 1.14, -1.69)
+    var lc := Vector3(0.66, 1.2, -1.5)
+    var lt := Vector3(0.78, 0.75, -1.33)
+    put(round_cyl(0.075, 0.08, 0.02), Vector3(la.x, 0.76, la.z), metal)
+    rod(la, lb, 0.008, metal)
+    rod(lb, lc, 0.008, metal)
+    put(sphere(0.014, 12), lb, metal)
+    var ldir := (lt - lc).normalized()
+    var head_m := round_cyl(0.025, 0.07, 0.12)
+    head_m.cap_bottom = false
+    var hm := mat("#2b2c2f", 0.4, 0.6)
+    hm.cull_mode = BaseMaterial3D.CULL_DISABLED
+    var head := put(head_m, lc + ldir * 0.03, hm, null, false)
+    head.quaternion = Quaternion(Vector3.DOWN, ldir)
+    put(sphere(0.022, 16), lc + ldir * 0.04, lamp_mat("#fff1dc", 6.0), null, false)
+    var spot := SpotLight3D.new()
+    spot.spot_range = 1.3 * s
+    spot.spot_angle = 42.0
+    spot.spot_attenuation = 0.5
+    spot.shadow_enabled = true
+    lamp(spot, lc + ldir * 0.07, 12.0, "#fff1dc")
+    spot.look_at_from_position(spot.position, lt * s, Vector3.UP)
+    # on the desk: notebook, pen, mug, a stack of books
+    var nb := put(box(Vector3(0.15, 0.008, 0.21)), Vector3(0.62, 0.754, -1.33), mat("#2f3a44"))
+    nb.rotation.y = 0.2
+    rod(Vector3(0.68, 0.761, -1.3), Vector3(0.7, 0.761, -1.16), 0.004, mat("#111111"))
+    var mug := mat("#eae6df", 0.25)
+    put(round_cyl(0.04, 0.036, 0.095), Vector3(1.36, 0.7975, -1.32), mug)
+    var handle := TorusMesh.new()
+    handle.inner_radius = 0.019
+    handle.outer_radius = 0.033
+    var hd := put(handle, Vector3(1.405, 0.8, -1.32), mug)
+    hd.rotation.x = PI / 2
+    var stack_y := 0.75
+    var bi := 0
+    for b in [["#5d6c70", 0.035], ["#c9a27e", 0.028], ["#e3ddd2", 0.04]]:
+        var bk := put(box(Vector3(0.22 - bi * 0.01, b[1], 0.16)), Vector3(1.34, stack_y + b[1] / 2, -1.63), mat(b[0], 0.7))
+        bk.rotation.y = 0.08 * (bi - 1)
+        stack_y += b[1]
+        bi += 1
+    # office chair (castors are in room.py)
+    var chair := Node3D.new()
+    chair.position = Vector3(0.95, 0, -0.9)
+    chair.rotation.y = 0.22
+    room.add_child(chair)
+    var fab := mat("#2f3134", 0.9)
+    for a in 5:
+        var arm := Node3D.new()
+        arm.rotation.y = a * TAU / 5
+        chair.add_child(arm)
+        put(box(Vector3(0.3, 0.03, 0.04)), Vector3(0.15, 0.07, 0), metal, arm)
+        put(sphere(0.025, 12), Vector3(0.29, 0.025, 0), mat("#151515", 0.5), arm)
+    put(cyl(0.025, 0.025, 0.34), Vector3(0, 0.24, 0), brushed, chair)
+    put(box(Vector3(0.48, 0.08, 0.46)), Vector3(0, 0.45, 0), fab, chair)
+    rod(Vector3(0, 0.42, 0.18), Vector3(0, 0.62, 0.25), 0.015, metal, chair)
+    var back := put(box(Vector3(0.46, 0.52, 0.06)), Vector3(0, 0.84, 0.26), fab, chair)
+    back.rotation.x = 0.1
+    for sx in [-0.26, 0.26]:
+        put(box(Vector3(0.03, 0.2, 0.04)), Vector3(sx, 0.56, 0.04), metal, chair)
+        put(box(Vector3(0.06, 0.025, 0.24)), Vector3(sx, 0.67, 0.02), mat("#1d1e20", 0.6), chair)
+    # wardrobe and bookshelf against the right wall, facing into the room
+    var ward := Node3D.new()
+    ward.position = Vector3(hx - 0.3, 0, 0.95)
+    ward.rotation.y = -PI / 2
+    room.add_child(ward)
+    put(box(Vector3(1.2, 2.1, 0.58)), Vector3(0, 1.05, -0.01), white_lam, ward)
+    for sd in [-1.0, 1.0]:
+        put(box(Vector3(0.595, 2.08, 0.02)), Vector3(sd * 0.3, 1.05, 0.29), white_lam, ward)
+        put(box(Vector3(0.015, 0.3, 0.02)), Vector3(sd * 0.045, 1.1, 0.315), brushed, ward)
+    var shelf := Node3D.new()
+    shelf.position = Vector3(hx - 0.15, 0, -0.33)
+    shelf.rotation.y = -PI / 2
+    room.add_child(shelf)
+    for sd in [-1.0, 1.0]:
+        put(box(Vector3(0.02, 1.8, 0.3)), Vector3(sd * 0.39, 0.9, 0), oak, shelf)
+    put(box(Vector3(0.8, 1.8, 0.01)), Vector3(0, 0.9, -0.145), oak, shelf)
+    var levels := [0.02, 0.46, 0.9, 1.34, 1.78]
+    for y in levels:
+        put(box(Vector3(0.76, 0.02, 0.3)), Vector3(0, y, 0), oak, shelf)
+    var book_cols := ["#5d6c70", "#8a5a44", "#c9a27e", "#2f3a44", "#9a9178", "#6b4e3d", "#d8d1c2", "#3e4a3c", "#7a3e34"]
+    rng.seed = 1234
+    for li in 4:
+        var x := -0.37
+        var stop := 0.08 if li == 2 else 0.37               # room for a plant on one shelf
+        while x < stop - 0.03:
+            if rng.randf() < 0.08:
+                x += rng.randf_range(0.04, 0.1)
+                continue
+            var th := rng.randf_range(0.02, 0.045)
+            var bh := rng.randf_range(0.17, 0.3)
+            if x + th > stop:
+                break
+            put(box(Vector3(th, bh, rng.randf_range(0.17, 0.24))), Vector3(x + th / 2, levels[li] + 0.01 + bh / 2, 0.03),
+                mat(book_cols[rng.randi_range(0, book_cols.size() - 1)], 0.7), shelf)
+            x += th + 0.002
+    put(round_cyl(0.05, 0.04, 0.09), Vector3(0.24, 0.955, 0.02), mat("#e9e6e0", 0.6), shelf)
+    for i in 6:
+        put(sphere(rng.randf_range(0.04, 0.06), 12), Vector3(0.24 + rng.randf_range(-0.04, 0.04), rng.randf_range(1.03, 1.08), 0.02 + rng.randf_range(-0.03, 0.03)), mat("#4f6b45", 0.8), shelf)
+    # rug: flat on the floor so the fly walks over it
+    var rug := Image.create_empty(256, 180, false, Image.FORMAT_RGB8)
+    rug.fill(Color("#d9d3c8"))
+    for r in [[9, 3], [17, 1]]:
+        var c := Color("#8c8577")
+        rug.fill_rect(Rect2i(r[0], r[0], 256 - 2 * r[0], r[1]), c)
+        rug.fill_rect(Rect2i(r[0], 180 - r[0] - r[1], 256 - 2 * r[0], r[1]), c)
+        rug.fill_rect(Rect2i(r[0], r[0], r[1], 180 - 2 * r[0]), c)
+        rug.fill_rect(Rect2i(256 - r[0] - r[1], r[0], r[1], 180 - 2 * r[0]), c)
+    for xx in range(30, 226, 12):
+        rug.fill_rect(Rect2i(xx, 25, 1, 130), Color("#bdb5a8"))
+    var rp := PlaneMesh.new()
+    rp.size = Vector2(1.7, 1.2)
+    put(rp, Vector3(0.1, 0.0001, 0.65), tex_mat(rug, 1.0), null, false)
+    # a plant in the corner by the door
+    put(round_cyl(0.14, 0.11, 0.32), Vector3(-1.72, 0.16, 1.5), mat("#ded9d0", 0.7))
+    rng.seed = 55
+    for i in 14:
+        var a := rng.randf() * TAU
+        var rr := rng.randf() * 0.16
+        put(sphere(rng.randf_range(0.08, 0.16), 14), Vector3(-1.72 + cos(a) * rr, rng.randf_range(0.45, 1.0), 1.5 + sin(a) * rr),
+            mat("#5d7a4f" if i % 3 == 0 else "#4d6a43", 0.75))
+    # ceiling light
+    put(round_cyl(0.22, 0.22, 0.05), Vector3(0, RH - 0.025, 0), lamp_mat("#fff3e2", 3.0), null, false)
+    var ceil_l := OmniLight3D.new()
+    ceil_l.omni_range = 6.0 * s
+    ceil_l.omni_attenuation = 0.5
+    ceil_l.shadow_enabled = true
+    lamp(ceil_l, Vector3(0, RH - 0.12, 0), 11.0, "#fff1de")
+    for l in lamps:
+        if l[0] is OmniLight3D and l[0] != ceil_l:
+            l[0].omni_range = 2.5 * s
+            l[0].omni_attenuation = 0.5
 
 
 # ------------------------------------------------------------------ the fly
@@ -605,6 +1026,8 @@ func build_threat() -> void:
 func on_init(m: Dictionary) -> void:
     W = int(m["w"])
     H = int(m["h"])
+    if m.has("cell_m"):
+        build_room(1.0 / float(m["cell_m"]))
     build_arena()
     build_brain(m["pos"], m["cat"], m["region"])
     build_stim(m["stim"], m["drugs"], m["lesions"])
@@ -787,8 +1210,17 @@ func animate(delta: float) -> void:
         fly_rig.blob.visible = hop <= 0.0
         var hh := float(st["clock"])                        # lights fade at dusk and come up at dawn
         var light := clampf(minf(hh - 5.5, 20.5 - hh), 0.0, 1.0)
-        sun.light_energy = lerpf(0.18, 1.25, light)
-        world_env.ambient_light_energy = lerpf(0.1, 0.45, light)
+        if test_mode and "night" in OS.get_cmdline_user_args():
+            light = 0.0
+        sun.light_energy = lerpf(0.18, 1.25, light) * (0.75 if room_s > 0.0 else 1.0)
+        world_env.ambient_light_energy = lerpf(0.1, 0.45, light) * (1.6 if room_s > 0.0 else 1.0)   # walls bounce light round a room
+        if room_s > 0.0:                                     # the sky in the window, and the lamps at night
+            world_env.background_color = Color("#0b1020").lerp(Color("#a9c8e6"), light)
+            for l in lamps:
+                if l[0] is Light3D:
+                    l[0].light_energy = l[1] * (1.0 - light)
+                else:
+                    l[0].emission_energy_multiplier = l[1] * (1.0 - light)
         var mv: Array = st["male"]
         if mv.is_empty():
             male.visible = false
@@ -820,16 +1252,23 @@ func animate(delta: float) -> void:
         if Input.is_key_pressed(KEY_D): move += side
         if Input.is_key_pressed(KEY_E): move += Vector3.UP
         if Input.is_key_pressed(KEY_Q): move -= Vector3.UP
-        var speed := 24.0 if Input.is_key_pressed(KEY_SHIFT) else 8.0
+        var speed := (24.0 if Input.is_key_pressed(KEY_SHIFT) else 8.0) * (12.0 if room_s > 0.0 else 1.0)
         if move.length() > 0.0:
             cam.position += move.normalized() * speed * delta
         cam.position.y = maxf(cam.position.y, 0.35)       # glide along the floor, never through it
+        if room_s > 0.0:
+            cam.position = room_clamp(cam.position)
         cam.rotation = Vector3(look_pitch, look_yaw, 0.0)
     else:
         var target_c := Vector3(fly.position.x, 0.3, fly.position.z) if follow else Vector3.ZERO
         var d := cam_dist * (0.42 if follow else 1.35)
+        if room_s > 0.0 and not follow:                     # F: the whole bedroom, from high by the door
+            target_c = Vector3(0.0, 0.5 * room_s, 0.0)
+            d = 2.4 * room_s
         var want := target_c + Vector3(sin(cam_yaw) * cos(cam_pitch), sin(cam_pitch), cos(cam_yaw) * cos(cam_pitch)) * d
         cam.position = cam.position.lerp(want, clampf(delta * 4.0, 0.0, 1.0))
+        if room_s > 0.0:
+            cam.position = room_clamp(cam.position)
         cam.look_at(target_c, Vector3.UP)
     if brain_mm != null:
         var sway := 0.0 if brain_touched else sin(Time.get_ticks_msec() * 0.00035) * 0.5
@@ -866,12 +1305,12 @@ func _unhandled_input(event: InputEvent) -> void:
             if brain_mode:
                 brain_zoom = max(0.9, brain_zoom * 0.9)
             else:
-                cam_dist = max(6.0, cam_dist * 0.9)
+                cam_dist = max(6.0, cam_dist * (0.8 if room_s > 0.0 else 0.9))
         elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
             if brain_mode:
                 brain_zoom = min(5.0, brain_zoom * 1.1)
             else:
-                cam_dist = min(80.0, cam_dist * 1.1)
+                cam_dist = min(4.5 * room_s if room_s > 0.0 else 80.0, cam_dist * (1.25 if room_s > 0.0 else 1.1))
         elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed and brain_mode:
             pick_neuron(event.position)
         elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed and tool != "":
@@ -1987,6 +2426,11 @@ func run_test(delta: float) -> void:
         toggle_pov()
     if "eyes" in OS.get_cmdline_user_args() and test_t - delta < 0.3 and test_t >= 0.3:
         ui.eyes_frame.visible = true
+    if "overview" in OS.get_cmdline_user_args():       # the whole bedroom (F)
+        follow = false
+    if "zoomout" in OS.get_cmdline_user_args():        # the fly small on the floor, the room around it
+        cam_dist = 260.0
+        cam_pitch = 0.4
     if "close" in OS.get_cmdline_user_args():          # a low close-up on the fly, to see its legs and wings
         cam_dist = 6.0
         cam_pitch = 0.3

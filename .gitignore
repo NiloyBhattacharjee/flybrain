@@ -14,3 +14,4 @@ godot/android/build/src/main/python/
 godot/android/build/src/main/assets/
 godot/android/build/libs/
 .venv-nmf/
+data/eye_map_*.npz

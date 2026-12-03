@@ -56,6 +56,19 @@ when it jumps. The male stretches one wing out to sing.
 It reaches out its proboscis to feed, and when it stands still for a while it grooms,
 rubbing its front legs together.
 
+### Its eyes (I)
+
+![Brain mode with its eyes open: the panel shows what each eye sees, and both optic lobes fire](docs/fly-eyes.png)
+
+The fly sees the arena. Two cameras on its head, one per eye, each 120 degrees wide and looking
+55 degrees out to the side, render what is around it in grey, once every 50 ms of brain time. An eye model
+([flyvis](https://github.com/TuragaLab/flyvis), Lappalainen et al. 2024) built on the optic lobe
+connectome turns the pictures into the activity of every optic lobe cell type. Its output cells (Tm,
+T2/T3 and the T4/T5 motion detectors, 26,000 of them) then drive the matching FlyWire neurons, column
+by column. From there, the whole-brain model carries the signal on. Press **I** to see the two pictures,
+and B to watch the optic lobes light up when something moves. **Close its eyes** in that panel to stop
+it: the eyes cost about 1.5x in speed.
+
 ### Brain mode (B)
 
 ![Brain mode: drugs and lesions on the left, a sensory neuron inspected and recorded on the right](docs/brain-mode.png)
@@ -105,6 +118,7 @@ on the fly and its live brain. On the right:
 |---|---|
 | **B** | Brain mode |
 | **C** | Chart mode |
+| **I** | What its eyes see (and close or open them) |
 | Right-drag | Turn the camera (or the brain, in Brain mode) |
 | Wheel | Zoom |
 | Left-click | Place the selected tool, or inspect a neuron in Brain mode |
@@ -139,7 +153,11 @@ fruity smell means food.
 py -3.11 -m venv .venv
 .venv\Scripts\python -m pip install brian2 "numpy<2.3" pandas pyarrow joblib rich textual numba
 winget install GodotEngine.GodotEngine          # once, for the 3D game
+.venv\Scripts\python -m pip install flyvis       # optional, its eyes (pulls in PyTorch)
+.venv\Scriptslyvis download-pretrained
 ```
+
+Without flyvis the game runs as before, with the fly blind. `FLYBRAIN_EYES=0` turns the eyes off.
 
 Loading the connectome takes about a minute. Brian2 2.9 breaks with NumPy 2.4, hence the pin.
 
@@ -178,7 +196,8 @@ of the brain alone, which is how the GIF above was made; `-- test chartclip shot
  FlyWire v783 connectome ──> fastbrain.py ──> sim.py ──> server.py ══ TCP/JSON ══> godot/main.gd
  (who connects to whom)      LIF neurons      world,      50 ms of brain          3D arena, fly,
                               in numba         feelings,   time per message         brain, UI
-                                               missions
+                                   ▲           missions                                  │
+                                   └── vision.py: flyvis eye model <── what each eye sees ┘
 ```
 
 - **The neuron model** is the leaky integrate-and-fire model of
@@ -188,6 +207,13 @@ of the brain alone, which is how the GIF above was made; `-- test chartclip shot
   could still reach threshold. Quiet neurons sleep and are fast-forwarded exactly when input arrives.
   That makes it 50-100x faster than Brian2 for everyday stimuli, fast enough for real time.
   `python fastbrain.py` checks it against Brian2.
+- **`vision.py`** is the eyes. The spiking model can't compute vision on its own: eye neurons signal with
+  graded voltages, and much of the optic lobe works by releasing cells from inhibition, which a model
+  where silent cells stay silent can't do. So light on its photoreceptors stops at the first relay layer.
+  flyvis computes the optic lobe with graded neurons trained to see motion, and its output cells drive the
+  FlyWire ones. FlyWire's column map ([Matsliah et al. 2024](https://www.nature.com/articles/s41586-024-07981-1))
+  places each right optic lobe cell on the eye. Left cells take the column of their mirror-image twin.
+  `python vision.py` tests it.
 - **The body is animated, not simulated.** The connectome is the brain only, so walking, eating and
   jumping are triggered by the brain's real command neurons: MN9 (eat), the giant fiber DNp01
   (escape), MDN (backward), DNp09 (forward) and DNa02 (steer). The legs and wings are animation on
@@ -219,10 +245,21 @@ What is added on top, and labelled as such in the game:
 - **Frustration.** Not in the wiring at all; a game layer that builds when the brain says eat but
   the mouth is covered.
 
-Known gaps: an its-eye view was tested and dropped. Light reaches the first relay layer of the optic
-lobe (L1, L2) and stops there, so pictures cannot drive the motion or looming detectors in this
-model. There is no ventral nerve cord and no body feedback, so most senses (heat, wind, most
-smells) reach the brain's descending neurons only weakly and cannot move the legs on their own.
+- **Its eyes** are a second model: flyvis for the optic lobe, the FlyWire spiking model after it. To keep up
+  with real time on a CPU:
+  - Each eye has 217 facets, not the real ~750 (flyvis's trained weights are per cell type, so a smaller
+    eye runs them unchanged).
+  - Only each cell type's strongest responses spike.
+  - It sees brightness only, not colour or polarised light.
+  - It doesn't see its own legs.
+
+  What it sees does reach the brain's visual projection neurons, but weakly. A big sudden change in
+  brightness can make the escape neuron fire, and a looming object hardly drives the looming detectors
+  (LPLC2) this way. So the shadow still drives them directly, as before.
+
+Known gaps: there is no ventral nerve cord and no body feedback, so most senses (heat, wind, most smells)
+reach the brain's descending neurons only weakly and cannot move the legs on their own. What it sees
+barely changes where it walks yet.
 
 ## Files
 
@@ -237,6 +274,7 @@ smells) reach the brain's descending neurons only weakly and cannot move the leg
 | `lab.py` | World rules: food, threats, walking, frustration, hunger (`python lab.py` tests them) |
 | `fly.py`, `brainproc.py`, `brainmap.py` | The terminal lab |
 | `valence.py` | Builds the pleasure and pain neuron groups |
+| `vision.py`, `data/ol_columns.csv` | Its eyes: flyvis optic lobe model, mapped onto FlyWire's columns |
 | `model.py`, `example.ipynb`, `figures.ipynb` | The original model and paper notebooks |
 
 ## Built on

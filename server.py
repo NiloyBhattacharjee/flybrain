@@ -3,7 +3,8 @@
 Listens on 127.0.0.1:47800. Protocol: one JSON object per line, both ways.
   server -> game: {"type": "init", ...} once (arena size, 3D neuron positions and colours), then a
                   {"type": "state", ...} every 50 ms of brain time (see sim.Sim.step)
-  game -> server: {"cmd": "action"|"scene"|"place"|"move", ...} (see sim.Sim.command)
+  game -> server: {"cmd": "action"|"scene"|"place"|"move", ...} (see sim.Sim.command), and
+                  {"cmd": "eyes", "w", "h", "l", "r"} ~20 times a second: what each eye sees, base64 8-bit grey
 """
 import json
 import os
@@ -58,7 +59,15 @@ def main():
     brain = FastBrain(fix_smell=True)
     brain.probe(wake=['LB3c'], ms_run=5)                         # compile the kernel
     brain.enable_learning(ODOR_ORNS, rate=0.15)
-    sim = Sim(brain)
+    eyes = None
+    if os.environ.get('FLYBRAIN_EYES', '1') != '0':
+        try:
+            from vision import Eyes
+            print('Opening its eyes (optic lobe model)...', flush=True)
+            eyes = Eyes(brain)
+        except ImportError as e:                                      # flyvis not installed: the game still runs, blind
+            print('No eyes (pip install flyvis to add them):', e, flush=True)
+    sim = Sim(brain, eyes)
     pos = positions3d(brain.ids)
     init = {'type': 'init', 'w': sim.world.w, 'h': sim.world.h, 'n': brain.n,
             'pos': np.round(pos, 3).ravel().tolist(), 'cat': sim.cat.tolist(),

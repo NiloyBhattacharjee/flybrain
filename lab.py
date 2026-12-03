@@ -77,7 +77,7 @@ HUNGER_START, HUNGER_RISE, HUNGER_PER_BITE = 0.7, 0.0004, 0.005     # per 50 ms;
 # descending command neurons that drive walking (Bidaye et al. 2014, 2020; Rayshubskiy et al. 2020)
 FLY_SPEED = 20                 # cells per 50 ms of flight: 0.8 m/s in the 2 mm-cell bedroom
 FLY_TURN = 1 / 600             # radians of course change per Hz of DNa02 left-right difference, per 50 ms
-TAKE_OFF_CHANCE = 1 / 600      # per 50 ms of calm walking where there are places to land (scripted: no take-off neurons)
+TAKE_OFF_CHANCE = 1 / 2400     # per 50 ms of calm walking where there are places to land: ~2 min (scripted: no take-off neurons)
 CMD_HZ, TURN_HZ, TURN_GAIN = 30, 60, 1 / 320   # weak left-only DNa02 drive from smells is a model quirk     # MDN/DNp09 firing to walk; DNa02 left-right difference to steer
 HIST = 26
 SPEEDS = [('slow', 0.3), ('normal', 0.12), ('fast', 0.05)]   # seconds per walking step
@@ -484,7 +484,8 @@ class World:
                     self.doing = (f'following the {name} smell (it learned it means food)' if v > 0 else
                                   f'avoiding the {name} smell (it learned it means pain)')
                     return events + ['seek_smell' if v > 0 else 'avoid_smell']
-        if (self.surfaces and self.free_to_walk and not self.contact() and not self.touch
+        self.landed = max(0, getattr(self, 'landed', 0) - 1)
+        if (self.surfaces and self.free_to_walk and not self.contact() and not self.touch and not self.landed
                 and random.random() < TAKE_OFF_CHANCE and self.take_off()):
             self.doing = 'taking off on its own (scripted: the model has no take-off neurons)'
             return events + ['take_off']
@@ -625,6 +626,8 @@ class World:
         if left <= FLY_SPEED:
             self.flight = None
             self.fly, self.level = (tx, ty), lv
+            self.escaped = 10                                         # settling after landing (and its eyes ignore it)
+            self.landed = 100                                         # 5 s before it takes off again on its own
             self.heading = round(f['ang'] / (math.pi / 4)) % 8      # DIRS run clockwise on a y-down map, like atan2 here
             return True
         f['ang'] = math.atan2(ty - f['y'], tx - f['x'])

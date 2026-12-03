@@ -57,6 +57,7 @@ var room_s := 0.0          # game units per metre when the fly lives in the bedr
 var lamps := []            # [light or material, full energy]: on at night, off by day
 var surfaces := []         # [name, height, x0, y0, x1, y1] in cells: desk, bed... it can fly to and walk on
 var was_flying := false
+var room_boxes := []       # AABBs of the walls and furniture, in game units: the camera stops short of them
 
 var brain_mm: MultiMesh      # every neuron: solid, dim specks
 var brain_spark: MultiMesh   # firing neurons only: bright, additive, on top
@@ -333,6 +334,23 @@ const RD := 3.6
 const RH := 2.7
 
 
+func arm(from: Vector3, to: Vector3) -> Vector3:
+    # the camera sits at `to` looking at `from`; pull it in front of the first wall or furniture in between
+    var dir := to - from
+    var dist := dir.length()
+    if dist < 0.001:
+        return to
+    dir /= dist
+    var t := dist
+    for b in room_boxes:
+        if b.has_point(from):
+            continue
+        var hit = b.intersects_ray(from, dir)
+        if hit != null:
+            t = minf(t, from.distance_to(hit))
+    return from + dir * maxf(t - 0.02 * room_s, minf(dist, 2.0))
+
+
 func room_clamp(p: Vector3) -> Vector3:
     var m := 0.03 * room_s
     return Vector3(clampf(p.x, -RW / 2 * room_s + m, RW / 2 * room_s - m), clampf(p.y, 0.3, RH * room_s - m),
@@ -448,9 +466,12 @@ func build_room(s: float) -> void:
     room_s = s
     grid_node.visible = false
     world_env.fog_enabled = false
-    eye_env.fog_density = 0.0015                       # its eyes: the far side of the room fades, the near side is sharp
-    for c in eye_cams:
+    eye_env.fog_enabled = false                         # its eyes see the room as it is (the haze was for the empty arena)
+    eye_env.ambient_light_energy = 0.6
+    for c in eye_cams + [pov_cam]:                      # near planes a little out: the room is 3000 units deep and the
+        c.near = 0.1                                    # depth buffer spreads its precision from near to far
         c.far = 6000.0
+    cam.near = 0.5
     cam.far = 6000.0
     cam_dist = 36.0
     sun.rotation_degrees = Vector3(-32, 160, 0)         # low, in through the window
@@ -472,9 +493,14 @@ func build_room(s: float) -> void:
     var linen := mat("#f2efe9", 0.95)
     var duvet := mat("#8e9b8a", 0.95)
     # floor, ceiling, walls (the window wall has a 1.2 x 1.3 m opening, sill at 90 cm)
-    var fl := PlaneMesh.new()
-    fl.size = Vector2(RW, RD)
-    put(fl, Vector3.ZERO, tex_mat(floor_img(), 0.5, Vector3(RW / 2, RD / 2, 1)), null, false)
+    var floor_m := tex_mat(floor_img(), 0.5, Vector3.ONE / (2.0 * s))    # one tile = 2 m, mapped by world position
+    floor_m.uv1_triplanar = true
+    floor_m.uv1_world_triplanar = true
+    for piece in [[Vector2(RW, 1.85), Vector3(0, 0, -0.875)], [Vector2(RW, 0.55), Vector3(0, 0, 1.525)],   # around the rug
+                  [Vector2(1.25, 1.2), Vector3(-1.375, 0, 0.65)], [Vector2(1.05, 1.2), Vector3(1.475, 0, 0.65)]]:
+        var fl := PlaneMesh.new()
+        fl.size = piece[0]
+        put(fl, piece[1], floor_m, null, false)
     put(box(Vector3(RW + 2 * t, t, RD + 2 * t)), Vector3(0, RH + t / 2, 0), mat("#f6f4f0", 0.95))
     put(box(Vector3(t, RH, RD + 2 * t)), Vector3(-hx - t / 2, RH / 2, 0), wall)
     put(box(Vector3(t, RH, RD + 2 * t)), Vector3(hx + t / 2, RH / 2, 0), wall)
@@ -601,7 +627,7 @@ func build_room(s: float) -> void:
     scr.emission_enabled = true
     scr.emission = Color.WHITE
     scr.emission_texture = ImageTexture.create_from_image(code)
-    put(box(Vector3(0.3, 0.19, 0.001)), Vector3(0, 0.107, 0.0005), scr, hinge, false)
+    put(box(Vector3(0.3, 0.19, 0.001)), Vector3(0, 0.107, 0.0015), scr, hinge, false)
     # architect desk lamp, with a real spotlight
     var la := Vector3(0.42, 0.77, -1.64)
     var lb := Vector3(0.44, 1.14, -1.69)
@@ -704,18 +730,18 @@ func build_room(s: float) -> void:
         put(sphere(rng.randf_range(0.04, 0.06), 12), Vector3(0.24 + rng.randf_range(-0.04, 0.04), rng.randf_range(1.03, 1.08), 0.02 + rng.randf_range(-0.03, 0.03)), mat("#4f6b45", 0.8), shelf)
     # rug: flat on the floor so the fly walks over it
     var rug := Image.create_empty(256, 180, false, Image.FORMAT_RGB8)
-    rug.fill(Color("#d9d3c8"))
+    rug.fill(Color("#a89c8a"))                         # mid-tone: a pale rug turns to a white sheet in the sun
     for r in [[9, 3], [17, 1]]:
-        var c := Color("#8c8577")
+        var c := Color("#6c6252")
         rug.fill_rect(Rect2i(r[0], r[0], 256 - 2 * r[0], r[1]), c)
         rug.fill_rect(Rect2i(r[0], 180 - r[0] - r[1], 256 - 2 * r[0], r[1]), c)
         rug.fill_rect(Rect2i(r[0], r[0], r[1], 180 - 2 * r[0]), c)
         rug.fill_rect(Rect2i(256 - r[0] - r[1], r[0], r[1], 180 - 2 * r[0]), c)
     for xx in range(30, 226, 12):
-        rug.fill_rect(Rect2i(xx, 25, 1, 130), Color("#bdb5a8"))
+        rug.fill_rect(Rect2i(xx, 25, 1, 130), Color("#94887a"))
     var rp := PlaneMesh.new()
     rp.size = Vector2(1.7, 1.2)
-    put(rp, Vector3(0.1, 0.0001, 0.65), tex_mat(rug, 1.0), null, false)
+    put(rp, Vector3(0.1, 0.0, 0.65), tex_mat(rug, 1.0), null, false)
     # a plant in the corner by the door
     put(round_cyl(0.14, 0.11, 0.32), Vector3(-1.72, 0.16, 1.5), mat("#ded9d0", 0.7))
     rng.seed = 55
@@ -731,6 +757,10 @@ func build_room(s: float) -> void:
     ceil_l.omni_attenuation = 0.5
     ceil_l.shadow_enabled = true
     lamp(ceil_l, Vector3(0, RH - 0.12, 0), 11.0, "#fff1de")
+    for n in room.find_children("*", "MeshInstance3D", true, false):
+        var b: AABB = n.global_transform * n.get_aabb()
+        if b.size.y > 1.0:                                  # not the flat floor and rug
+            room_boxes.append(b)
     for l in lamps:
         if l[0] is OmniLight3D and l[0] != ceil_l:
             l[0].omni_range = 2.5 * s
@@ -1048,6 +1078,8 @@ func on_init(m: Dictionary) -> void:
 
 
 func on_events(m: Dictionary) -> void:
+    if test_mode and not m["events"].is_empty():
+        print("%.1f s  %s  %s" % [float(m["t"]), str(m["events"]), str(m["doing"])])
     if "escape" in m["events"]:
         hop = 1.0
     for title in m["new_missions"]:
@@ -1286,6 +1318,8 @@ func animate(delta: float) -> void:
             target_c = Vector3(0.0, 0.5 * room_s, 0.0)
             d = 2.4 * room_s
         var want := target_c + Vector3(sin(cam_yaw) * cos(cam_pitch), sin(cam_pitch), cos(cam_yaw) * cos(cam_pitch)) * d
+        if room_s > 0.0:
+            want = arm(target_c, want)
         cam.position = want if follow and fly_rig.catch else cam.position.lerp(want, clampf(delta * 4.0, 0.0, 1.0))   # in flight: stay on it
         if room_s > 0.0:
             cam.position = room_clamp(cam.position)
@@ -1637,6 +1671,12 @@ func build_ui() -> void:
     root.mouse_filter = Control.MOUSE_FILTER_IGNORE
     layer.add_child(root)
     # first person (V): its view fills the screen behind the panels (the texture comes from build_eyes)
+    ui.pov_bg = ColorRect.new()                            # black behind the header, so the room doesn't show through
+    ui.pov_bg.color = Color(VOID)
+    ui.pov_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+    ui.pov_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    ui.pov_bg.visible = false
+    root.add_child(ui.pov_bg)
     ui.pov_view = TextureRect.new()
     ui.pov_view.set_anchors_preset(Control.PRESET_FULL_RECT)
     ui.pov_view.offset_top = 88                           # below the header, which stays readable on black
@@ -2284,9 +2324,10 @@ func toggle_pov() -> void:
             toggle_brain_mode()
         if ui.charts_panel.visible:
             toggle_charts()
-    pov_vp.size = get_viewport().get_visible_rect().size
+    pov_vp.size = Vector2i(get_viewport().get_visible_rect().size) - Vector2i(0, 88)   # the same shape as where it is shown
     pov_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS if pov else SubViewport.UPDATE_DISABLED
     ui.pov_view.visible = pov
+    ui.pov_bg.visible = pov
     ui.pov_note.visible = pov
 
 
@@ -2460,6 +2501,15 @@ func run_test(delta: float) -> void:
         toggle_pov()
     if "eyes" in OS.get_cmdline_user_args() and test_t - delta < 0.3 and test_t >= 0.3:
         ui.eyes_frame.visible = true
+    if "roomclip" in OS.get_cmdline_user_args():       # orbit the whole room, frames 0.1 s apart: check for flicker
+        follow = false
+        cam_yaw += delta * 0.25
+        var rf := int(test_t / 0.1)
+        if test_t > 2.0 and rf != int((test_t - delta) / 0.1) and test_shots.size() > 0:
+            get_viewport().get_texture().get_image().save_png("%s/r%03d.png" % [test_shots[0], rf])
+        if test_t >= 5.0:
+            get_tree().quit()
+        return
     if "overview" in OS.get_cmdline_user_args():       # the whole bedroom (F)
         follow = false
     if "zoomout" in OS.get_cmdline_user_args():        # the fly small on the floor, the room around it

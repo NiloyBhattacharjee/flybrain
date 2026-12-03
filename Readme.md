@@ -65,7 +65,7 @@ The fly sees the arena. Two cameras on its head, one per eye, each 120 degrees w
 ([flyvis](https://github.com/TuragaLab/flyvis), Lappalainen et al. 2024) built on the optic lobe
 connectome turns the pictures into the activity of every optic lobe cell type. Its output cells (Tm,
 T2/T3 and the T4/T5 motion detectors, 26,000 of them) then drive the matching FlyWire neurons, column
-by column. From there, the whole-brain model carries the signal on. Press **I** to see the two pictures,
+by column. From there, the whole-brain model carries the signal on. Press **V** to see the arena from its head, or **I** to see the two pictures,
 and B to watch the optic lobes light up when something moves. **Close its eyes** in that panel to stop
 it: the eyes cost about 1.5x in speed.
 
@@ -122,7 +122,8 @@ on the fly and its live brain. On the right:
 | Right-drag | Turn the camera (or the brain, in Brain mode) |
 | Wheel | Zoom |
 | Left-click | Place the selected tool, or inspect a neuron in Brain mode |
-| **V** | Free camera (WASD to fly around) |
+| **V** | Its view: first person, from its head, in grey as its eyes send it to the brain |
+| **G** | Free camera (WASD to fly around) |
 | **F** | Follow the fly on / off |
 | Arrows | Move the fly by hand |
 

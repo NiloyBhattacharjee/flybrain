@@ -31,7 +31,11 @@ var cam_pitch := 0.62
 var cam_dist := 24.0
 var orbiting := false
 var follow := true       # F toggles between following the fly and the whole arena
-var free_cam := false    # V: free roam camera (WASD move, Q/E down/up, Shift fast, right-drag look)
+var free_cam := false    # G: free roam camera (WASD move, Q/E down/up, Shift fast, right-drag look)
+var pov := false         # V: first person, through its eyes
+var eye_env: Environment
+var pov_vp: SubViewport
+var pov_cam: Camera3D
 var look_yaw := 0.0
 var look_pitch := 0.0
 var arena: Node3D
@@ -804,7 +808,9 @@ func animate(delta: float) -> void:
             shadow_disc.scale = Vector3(r, 1, r)
             shadow_disc.material_override.albedo_color.a = 0.25 + 0.45 * loom
             bird.position = Vector3(fly.position.x - 2.0 + 2.0 * loom, 10.0 - 8.0 * loom, fly.position.z)
-    if free_cam:                                       # free roam: fly the camera anywhere
+    if pov:                                            # first person: from its head, looking where it faces
+        pov_cam.global_transform = (fly.global_transform * Transform3D(Basis(Vector3.UP, -PI / 2), Vector3(0.36, 0.38, 0.0))).orthonormalized()
+    if free_cam:                                     # free roam: fly the camera anywhere
         var move := Vector3.ZERO
         var fwd := Vector3(-sin(look_yaw), 0.0, -cos(look_yaw))     # walk across the ground, like most games
         var side := Vector3(cos(look_yaw), 0.0, -sin(look_yaw))
@@ -888,6 +894,8 @@ func _unhandled_input(event: InputEvent) -> void:
         if moves.has(event.keycode):
             send({"cmd": "move", "dx": moves[event.keycode][0], "dy": moves[event.keycode][1]})
         elif event.keycode == KEY_V:
+            toggle_pov()
+        elif event.keycode == KEY_G:
             toggle_free_cam()
         elif event.keycode == KEY_B:
             toggle_brain_mode()
@@ -896,6 +904,8 @@ func _unhandled_input(event: InputEvent) -> void:
         elif event.keycode == KEY_I:
             ui.eyes_frame.visible = not ui.eyes_frame.visible
         elif event.keycode == KEY_F:
+            if pov:
+                toggle_pov()
             free_cam = false
             follow = not follow
         elif event.keycode == KEY_SPACE:
@@ -1024,6 +1034,20 @@ func build_eyes() -> void:
     env.background_color = Color("#8e8e94")
     env.fog_light_color = Color("#8e8e94")
     env.ambient_light_energy = 1.1
+    eye_env = env
+    pov_vp = SubViewport.new()                                 # first person (V): same eyes, one wide forward view
+    pov_vp.world_3d = get_viewport().world_3d
+    pov_vp.msaa_3d = Viewport.MSAA_4X
+    pov_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+    add_child(pov_vp)
+    pov_cam = Camera3D.new()
+    pov_cam.fov = 75.0
+    pov_cam.near = 0.02
+    pov_cam.environment = env
+    pov_cam.cull_mask = 1
+    pov_vp.add_child(pov_cam)
+    pov_cam.current = true
+    ui.pov_view.texture = pov_vp.get_texture()
     for n in fly.find_children("*", "VisualInstance3D", true, false):
         n.layers = 2
     for k in 2:
@@ -1139,6 +1163,14 @@ func build_ui() -> void:
     root.set_anchors_preset(Control.PRESET_FULL_RECT)
     root.mouse_filter = Control.MOUSE_FILTER_IGNORE
     layer.add_child(root)
+    # first person (V): its view fills the screen behind the panels (the texture comes from build_eyes)
+    ui.pov_view = TextureRect.new()
+    ui.pov_view.set_anchors_preset(Control.PRESET_FULL_RECT)
+    ui.pov_view.offset_top = 88                           # below the header, which stays readable on black
+    ui.pov_view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+    ui.pov_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    ui.pov_view.visible = false
+    root.add_child(ui.pov_view)
     # title, top left; numbers, top right
     var title := VBoxContainer.new()
     title.position = Vector2(28, 20)
@@ -1208,9 +1240,10 @@ func build_ui() -> void:
     lbox.add_child(button("Walk on / off", func(): send({"cmd": "action", "name": "walk"})))
     lbox.add_child(button("Speed", func(): send({"cmd": "action", "name": "speed"})))
     lbox.add_child(spacer(6))
-    lbox.add_child(button("Free camera", func(): toggle_free_cam()))
+    lbox.add_child(button("Its view   (V)", func(): toggle_pov()))
+    lbox.add_child(button("Free camera   (G)", func(): toggle_free_cam()))
     lbox.add_child(spacer(6))
-    lbox.add_child(label("C  chart mode\nright-drag  orbit / look\nwheel  zoom\nV  free camera: WASD, Q/E, Shift\nF  follow / overview\narrows  move the fly\nspace  pause", DIM, 11))
+    lbox.add_child(label("C  chart mode\nright-drag  orbit / look\nwheel  zoom\nV  its view (first person)\nG  free camera: WASD, Q/E, Shift\nF  follow / overview\narrows  move the fly\nspace  pause", DIM, 11))
     # right: the brain (the only colour), then missions and memory
     var right := glass_panel()
     right.position = Vector2(1236, 96)
@@ -1421,6 +1454,7 @@ func build_ui() -> void:
     var grey := ShaderMaterial.new()
     grey.shader = Shader.new()
     grey.shader.code = "shader_type canvas_item; void fragment() { float l = dot(texture(TEXTURE, UV).rgb, vec3(0.299, 0.587, 0.114)); COLOR = vec4(vec3(l), 1.0); }"
+    ui.pov_view.material = grey
     ui.eye_views = []
     for k in 2:
         var t := TextureRect.new()
@@ -1432,6 +1466,12 @@ func build_ui() -> void:
         ui.eye_views.append(t)
     ui.eyes_btn = button("close its eyes", func(): send({"cmd": "vision"}))
     ev.add_child(ui.eyes_btn)
+    ui.pov_note = label("through its eyes, in grey as its brain gets it   ·   V to go back", DIM, 12)
+    ui.pov_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+    ui.pov_note.position = Vector2(500, 72)
+    ui.pov_note.size = Vector2(600, 20)
+    ui.pov_note.visible = false
+    root.add_child(ui.pov_note)
     # centre: status and a quiet mission notice
     ui.status = label("waking the brain", DIM, 16)
     ui.status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1439,6 +1479,8 @@ func build_ui() -> void:
     ui.status.size = Vector2(600, 30)
     root.add_child(ui.status)
     ui.banner = label("", "#ffffff", 18)
+    ui.banner.add_theme_constant_override("outline_size", 6)    # readable on the bright first-person sky too
+    ui.banner.add_theme_color_override("font_outline_color", Color("#000000"))
     ui.banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
     ui.banner.position = Vector2(400, 100)
     ui.banner.size = Vector2(800, 30)
@@ -1760,7 +1802,24 @@ func set_active(b: Button, active: bool) -> void:
     b.add_theme_color_override("font_color", Color("#0b0b0e" if active else INK))
 
 
+func toggle_pov() -> void:
+    # what it sees: the lit lab its eyes get, in grey (brightness is all its eyes send the brain), without its own body
+    pov = not pov
+    if pov:
+        free_cam = false
+        if brain_mode:
+            toggle_brain_mode()
+        if ui.charts_panel.visible:
+            toggle_charts()
+    pov_vp.size = get_viewport().get_visible_rect().size
+    pov_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS if pov else SubViewport.UPDATE_DISABLED
+    ui.pov_view.visible = pov
+    ui.pov_note.visible = pov
+
+
 func toggle_free_cam() -> void:
+    if pov:
+        toggle_pov()
     free_cam = not free_cam
     if free_cam:                     # start from where the camera is now
         look_yaw = cam.rotation.y
@@ -1924,6 +1983,8 @@ func run_test(delta: float) -> void:
                 get_viewport().get_texture().get_image().save_png(test_shots[0])
             get_tree().quit()
         return
+    if "pov" in OS.get_cmdline_user_args() and test_t - delta < 0.3 and test_t >= 0.3:
+        toggle_pov()
     if "eyes" in OS.get_cmdline_user_args() and test_t - delta < 0.3 and test_t >= 0.3:
         ui.eyes_frame.visible = true
     if "close" in OS.get_cmdline_user_args():          # a low close-up on the fly, to see its legs and wings

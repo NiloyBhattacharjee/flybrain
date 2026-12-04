@@ -332,11 +332,11 @@ class Sim:
             self.eye_job = None
         if self.vision and self.sight is not None:
             self.eye_job = self.pool.submit(self.eyes.step, *self.sight, CHUNK_MS / 1000)
-        # efference copy: real flies discount the visual rush their own flight makes; here its eyes reach the brain
-        # only when it isn't flying or just landed (and not in the first second, while the view settles)
-        # (faded back in over a few seconds: switching the whole visual field on at once startles it like a flash)
-        own_motion = w.flight is not None or w.escaped > 0
-        self.eye_gain = max(0.0, min(EYE_GAIN, getattr(self, 'eye_gain', 0.0) + (-0.25 if own_motion else 0.006)))
+        # efference copy: real flies discount the visual rush their own flight makes; here its eyes are shut out only
+        # while it is in the air, and fade back in over ~0.75 s after landing (switching the whole visual field on
+        # at once startles it like a flash)
+        own_motion = w.flight is not None
+        self.eye_gain = max(0.0, min(EYE_GAIN, getattr(self, 'eye_gain', 0.0) + (-0.25 if own_motion else 0.02)))
         extra = ((self.eye_slots, self.eye_hz * self.eye_gain)
                  if self.vision and self.eye_hz is not None and self.eye_gain > 0 else None)
         rates = b.live_step(senses, CHUNK_MS, *teach, extra=extra)

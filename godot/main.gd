@@ -110,6 +110,18 @@ var raster_type := ""
 const TRACE_COL := ["#ffd60a", "#19c2b0", "#ff5ad1", "#6f8dff", "#ff5a4a", "#9be15d"]
 const HIST_N := 200       # 10 s of history
 
+const TOP_BAR := 84
+# the views, one at a time, switched from the top bar or by key: [name, tab label, how to move around in it]
+const VIEWS := [["fly", "Fly  F", "right-drag orbit   ·   wheel zoom   ·   arrows move the fly   ·   space pause   ·   H hide panels"],
+    ["room", "Room  R", "right-drag orbit   ·   pick a tool under Place, then click a surface   ·   H hide panels"],
+    ["eyes", "Eyes  V", "through its eyes, in grey as its brain gets it   ·   H hide panels"],
+    ["free", "Free  G", "WASD move   ·   Q / E down, up   ·   Shift fast   ·   right-drag look   ·   H hide panels"],
+    ["brain", "Brain  B", "click a neuron to inspect it   ·   right-drag turn   ·   wheel zoom"],
+    ["charts", "Charts  C", "every signal it sends and feels, live"]]
+const VIEW_KEYS := {KEY_F: "fly", KEY_R: "room", KEY_V: "eyes", KEY_G: "free", KEY_B: "brain", KEY_C: "charts"}
+var view := "fly"
+var view_tabs := {}
+var panels_hidden := false
 var ui := {}
 var tool := ""
 var tool_buttons := {}
@@ -137,6 +149,7 @@ func _ready() -> void:
     build_threat()
     build_ui()
     build_eyes()
+    set_view("fly")
     tcp.connect_to_host(HOST, PORT)
 
 
@@ -424,6 +437,24 @@ func floor_img() -> Image:
     return img
 
 
+func grain_img() -> Image:
+    # wood grain streaks along the planks, near white: multiplied over the plank colours up close
+    var rng := RandomNumberGenerator.new()
+    rng.seed = 11
+    var img := Image.create_empty(256, 256, false, Image.FORMAT_RGB8)
+    img.fill(Color.WHITE)
+    for i in 160:
+        var x := rng.randi_range(0, 255)
+        var y := rng.randi_range(0, 255)
+        var length := rng.randi_range(40, 256)
+        var wd := rng.randi_range(1, 2)
+        var c := Color.WHITE.darkened(rng.randf_range(0.04, 0.2))
+        for off in [0, -256]:                                # wrap so the tile repeats
+            img.fill_rect(Rect2i(x, y + off, wd, length), c)
+    img.generate_mipmaps()
+    return img
+
+
 func curtain_mesh() -> ArrayMesh:
     # a linen panel gathered into folds
     var pm := PlaneMesh.new()
@@ -496,6 +527,13 @@ func build_room(s: float) -> void:
     var floor_m := tex_mat(floor_img(), 0.5, Vector3.ONE / (2.0 * s))    # one tile = 2 m, mapped by world position
     floor_m.uv1_triplanar = true
     floor_m.uv1_world_triplanar = true
+    floor_m.detail_enabled = true                          # fine grain, so the floor isn't a flat smear at fly height
+    floor_m.detail_albedo = ImageTexture.create_from_image(grain_img())
+    floor_m.detail_blend_mode = BaseMaterial3D.BLEND_MODE_MUL
+    floor_m.detail_uv_layer = BaseMaterial3D.DETAIL_UV_2
+    floor_m.uv2_triplanar = true
+    floor_m.uv2_world_triplanar = true
+    floor_m.uv2_scale = Vector3.ONE / (0.08 * s)           # one grain tile = 8 cm
     for piece in [[Vector2(RW, 1.85), Vector3(0, 0, -0.875)], [Vector2(RW, 0.55), Vector3(0, 0, 1.525)],   # around the rug
                   [Vector2(1.25, 1.2), Vector3(-1.375, 0, 0.65)], [Vector2(1.05, 1.2), Vector3(1.475, 0, 0.65)]]:
         var fl := PlaneMesh.new()
@@ -896,9 +934,19 @@ func build_rig(is_male: bool) -> Dictionary:
     var prob := mesh_node(cyl(0.014, 0.02, 1.0), shell2)      # proboscis, folded away until it feeds
     root.add_child(prob)
     r.prob = prob
-    var blob := mesh_node(cyl(0.45, 0.45, 0.005), mat("#000000", 1.0, 0.0, 0.45, 0.0, true))
-    blob.scale = Vector3(1.4, 1, 0.8)
-    blob.position.y = 0.01
+    var soft := GradientTexture2D.new()                      # a soft contact shadow: dark under the body, fading out
+    soft.fill = GradientTexture2D.FILL_RADIAL
+    soft.fill_from = Vector2(0.5, 0.5)
+    soft.fill_to = Vector2(0.5, 0.0)
+    soft.gradient = Gradient.new()
+    soft.gradient.colors = PackedColorArray([Color(0, 0, 0, 0.5), Color(0, 0, 0, 0)])
+    var blob_m := mat("#ffffff", 1.0, 0.0, 0.99, 0.0, true)
+    blob_m.albedo_texture = soft
+    var blob_p := PlaneMesh.new()
+    blob_p.size = Vector2(0.95, 0.6)
+    var blob := mesh_node(blob_p, blob_m)
+    blob.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+    blob.position.y = 0.015
     root.add_child(blob)
     r.blob = blob
     return r
@@ -1317,9 +1365,15 @@ func animate(delta: float) -> void:
         if room_s > 0.0 and not follow:                     # F: the whole bedroom, from high by the door
             target_c = Vector3(0.0, 0.5 * room_s, 0.0)
             d = 2.4 * room_s
-        var want := target_c + Vector3(sin(cam_yaw) * cos(cam_pitch), sin(cam_pitch), cos(cam_yaw) * cos(cam_pitch)) * d
+        var p := cam_pitch
+        var want := target_c + Vector3(sin(cam_yaw) * cos(p), sin(p), cos(cam_yaw) * cos(p)) * d
         if room_s > 0.0:
-            want = arm(target_c, want)
+            var a := arm(target_c, want)
+            while follow and a.distance_to(target_c) < 0.6 * d and p < 1.45:   # furniture in the way: rise over it
+                p = minf(p + 0.15, 1.45)
+                a = arm(target_c, target_c + Vector3(sin(cam_yaw) * cos(p), sin(p), cos(cam_yaw) * cos(p)) * d)
+            want = a
+        cam.fov = 42.0 if follow or room_s <= 0.0 else 62.0      # the room view needs a wider lens
         cam.position = want if follow and fly_rig.catch else cam.position.lerp(want, clampf(delta * 4.0, 0.0, 1.0))   # in flight: stay on it
         if room_s > 0.0:
             cam.position = room_clamp(cam.position)
@@ -1400,21 +1454,13 @@ func _unhandled_input(event: InputEvent) -> void:
         var moves := {KEY_UP: [0, -1], KEY_DOWN: [0, 1], KEY_LEFT: [-1, 0], KEY_RIGHT: [1, 0]}
         if moves.has(event.keycode):
             send({"cmd": "move", "dx": moves[event.keycode][0], "dy": moves[event.keycode][1]})
-        elif event.keycode == KEY_V:
-            toggle_pov()
-        elif event.keycode == KEY_G:
-            toggle_free_cam()
-        elif event.keycode == KEY_B:
-            toggle_brain_mode()
-        elif event.keycode == KEY_C:
-            toggle_charts()
+        elif VIEW_KEYS.has(event.keycode):
+            set_view(VIEW_KEYS[event.keycode])
+        elif event.keycode == KEY_H:
+            panels_hidden = not panels_hidden
+            show_panels()
         elif event.keycode == KEY_I:
             ui.eyes_frame.visible = not ui.eyes_frame.visible
-        elif event.keycode == KEY_F:
-            if pov:
-                toggle_pov()
-            free_cam = false
-            follow = not follow
         elif event.keycode == KEY_SPACE:
             send({"cmd": "action", "name": "pause"})
 
@@ -1671,22 +1717,50 @@ func build_ui() -> void:
     root.mouse_filter = Control.MOUSE_FILTER_IGNORE
     layer.add_child(root)
     # first person (V): its view fills the screen behind the panels (the texture comes from build_eyes)
-    ui.pov_bg = ColorRect.new()                            # black behind the header, so the room doesn't show through
-    ui.pov_bg.color = Color(VOID)
-    ui.pov_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-    ui.pov_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-    ui.pov_bg.visible = false
-    root.add_child(ui.pov_bg)
     ui.pov_view = TextureRect.new()
     ui.pov_view.set_anchors_preset(Control.PRESET_FULL_RECT)
-    ui.pov_view.offset_top = 88                           # below the header, which stays readable on black
+    ui.pov_view.offset_top = TOP_BAR
     ui.pov_view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
     ui.pov_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
     ui.pov_view.visible = false
     root.add_child(ui.pov_view)
-    # title, top left; numbers, top right
+    # the top bar: title left, the views in the middle, numbers right. Dark, so it reads over any scene.
+    var bar := ColorRect.new()
+    bar.color = Color("#08080af2")
+    bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
+    bar.offset_bottom = TOP_BAR
+    bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    root.add_child(bar)
+    var hair := ColorRect.new()
+    hair.color = Color(LINE)
+    hair.set_anchors_preset(Control.PRESET_TOP_WIDE)
+    hair.offset_top = TOP_BAR
+    hair.offset_bottom = TOP_BAR + 1
+    hair.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    root.add_child(hair)
+    var tabs := HBoxContainer.new()
+    tabs.anchor_left = 0.5
+    tabs.anchor_right = 0.5
+    tabs.grow_horizontal = Control.GROW_DIRECTION_BOTH
+    tabs.offset_top = 16
+    tabs.add_theme_constant_override("separation", 4)
+    root.add_child(tabs)
+    for v in VIEWS:
+        var key: String = v[0]
+        var tb := button(v[1], func(): set_view(key))
+        tb.alignment = HORIZONTAL_ALIGNMENT_CENTER
+        tb.custom_minimum_size = Vector2(78, 0)
+        tabs.add_child(tb)
+        view_tabs[key] = tb
+    ui.hint = label("", DIM, 11)
+    ui.hint.anchor_left = 0.5
+    ui.hint.anchor_right = 0.5
+    ui.hint.grow_horizontal = Control.GROW_DIRECTION_BOTH
+    ui.hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+    ui.hint.offset_top = 56
+    root.add_child(ui.hint)
     var title := VBoxContainer.new()
-    title.position = Vector2(28, 20)
+    title.position = Vector2(28, 16)
     title.add_child(label("Fly Brain Lab", "#ffffff", 22))
     title.add_child(label("138,639 neurons, wired as in a real fruit fly", DIM, 12))
     root.add_child(title)
@@ -1722,25 +1796,32 @@ func build_ui() -> void:
     ui.sbox.add_theme_constant_override("separation", 4)
     ui.sbox.visible = false
     holder.add_child(ui.sbox)
-    lbox.add_child(button("Brain mode   (B)", func(): toggle_brain_mode()))
-    lbox.add_child(button("Chart mode   (C)", func(): toggle_charts()))
-    lbox.add_child(spacer(8))
-    lbox.add_child(caps("Interact"))
+    var sim_row := HBoxContainer.new()                     # the simulation itself: walking, speed, pause
+    sim_row.add_theme_constant_override("separation", 4)
+    for s in [["walk", "walk"], ["speed", "speed"], ["pause", "pause"]]:
+        var nm: String = s[1]
+        var sb := button(s[0], func(): send({"cmd": "action", "name": nm}))
+        sb.alignment = HORIZONTAL_ALIGNMENT_CENTER
+        sb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+        sim_row.add_child(sb)
+    lbox.add_child(sim_row)
+    lbox.add_child(spacer(10))
+    var pages := tabbed(lbox, ["Act", "Scenes", "Place"])
     var actions := [["Give sugar", "sugar"], ["Give salt", "salt"], ["Give water", "water"], ["Give bitter poison", "bitter"],
                     ["Scare once", "scare"], ["Keep scaring", "keep"], ["Cover its mouth", "mouth"], ["Glass in front of food", "glass"],
                     ["Take the food away", "take"], ["Forget what it learned", "forget"],
                     ["Bring in a male / send him away", "male"], ["Keep it awake on / off", "awake"]]
     for a in actions:
         var nm: String = a[1]
-        lbox.add_child(button(a[0], func(): send({"cmd": "action", "name": nm})))
-    lbox.add_child(spacer(10))
-    lbox.add_child(caps("Scenes"))
+        pages[0].add_child(button(a[0], func(): send({"cmd": "action", "name": nm})))
     for sc in [["Free roam", "roam"], ["Obstacle course", "obstacles"], ["Pain zone", "pain"], ["Constant threat", "threat"],
                ["Glass maze", "maze"], ["Mixed buffet", "feast"], ["Frustration test", "frustrate"], ["Learning test", "learn"]]:
         var name: String = sc[1]
-        lbox.add_child(button(sc[0], func(): send({"cmd": "scene", "name": name})))
-    lbox.add_child(spacer(10))
-    lbox.add_child(caps("Place  (pick, then click the floor)"))
+        pages[1].add_child(button(sc[0], func(): send({"cmd": "scene", "name": name})))
+    var place_note := label("Pick one, then click the floor or a piece of furniture. Pick it again to stop.", DIM, 11)
+    place_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+    place_note.custom_minimum_size.x = 190
+    pages[2].add_child(place_note)
     var tools := HFlowContainer.new()
     for kind in ["rock", "glass", "sugar", "bitter", "vinegar", "heat", "cold", "erase"]:
         var k: String = kind
@@ -1748,15 +1829,7 @@ func build_ui() -> void:
         tb.custom_minimum_size = Vector2(62, 0)
         tool_buttons[kind] = tb
         tools.add_child(tb)
-    lbox.add_child(tools)
-    lbox.add_child(spacer(10))
-    lbox.add_child(button("Walk on / off", func(): send({"cmd": "action", "name": "walk"})))
-    lbox.add_child(button("Speed", func(): send({"cmd": "action", "name": "speed"})))
-    lbox.add_child(spacer(6))
-    lbox.add_child(button("Its view   (V)", func(): toggle_pov()))
-    lbox.add_child(button("Free camera   (G)", func(): toggle_free_cam()))
-    lbox.add_child(spacer(6))
-    lbox.add_child(label("C  chart mode\nright-drag  orbit / look\nwheel  zoom\nV  its view (first person)\nG  free camera: WASD, Q/E, Shift\nF  follow / overview\narrows  move the fly\nspace  pause", DIM, 11))
+    pages[2].add_child(tools)
     # right: the brain (the only colour), then missions and memory
     var right := glass_panel()
     right.position = Vector2(1236, 96)
@@ -1789,7 +1862,7 @@ func build_ui() -> void:
     ui.chart_bg = ColorRect.new()                      # hides the arena behind, below the title
     ui.chart_bg.color = Color("#050507")
     ui.chart_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-    ui.chart_bg.offset_top = 88
+    ui.chart_bg.offset_top = TOP_BAR
     ui.chart_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
     ui.chart_bg.visible = false
     root.add_child(ui.chart_bg)
@@ -1827,10 +1900,6 @@ func build_ui() -> void:
     ui.chart_brain.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
     ui.chart_brain.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
     bf.add_child(ui.chart_brain)
-    ui.big_note = label("click a neuron to inspect it   ·   right-drag to turn   ·   wheel to zoom   ·   B to go back", DIM, 11)
-    ui.big_note.position = Vector2(610, 746)
-    ui.big_note.visible = false
-    root.add_child(ui.big_note)
     ui.big_legend = rich(11)
     ui.big_legend.position = Vector2(290, 150)
     ui.big_legend.size = Vector2(900, 40)
@@ -1908,21 +1977,18 @@ func build_ui() -> void:
     rbox.add_child(caps("Commands to its body"))
     ui.cmds = rich(11)
     rbox.add_child(ui.cmds)
-    rbox.add_child(spacer(6))
-    rbox.add_child(caps("Missions"))
+    rbox.add_child(spacer(8))
+    var rpages := tabbed(rbox, ["Missions", "Learned", "Events"])
     ui.missions = rich(12)
-    rbox.add_child(ui.missions)
-    rbox.add_child(spacer(6))
-    rbox.add_child(caps("What it has learned"))
+    rpages[0].add_child(ui.missions)
     ui.memory = rich(12)
-    rbox.add_child(ui.memory)
-    rbox.add_child(spacer(6))
-    rbox.add_child(caps("Brain events"))
+    rpages[1].add_child(ui.memory)
     ui.log = rich(11)
     ui.log.add_theme_color_override("default_color", Color("#a4a4ac"))
-    rbox.add_child(ui.log)
+    rpages[2].add_child(ui.log)
     # bottom: five quiet meters and one line of explanation
     var bottom := glass_panel()
+    ui.bottom = bottom
     bottom.position = Vector2(274, 760)
     bottom.size = Vector2(942, 116)
     root.add_child(bottom)
@@ -1979,12 +2045,6 @@ func build_ui() -> void:
         ui.eye_views.append(t)
     ui.eyes_btn = button("close its eyes", func(): send({"cmd": "vision"}))
     ev.add_child(ui.eyes_btn)
-    ui.pov_note = label("through its eyes, in grey as its brain gets it   ·   V to go back", DIM, 12)
-    ui.pov_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-    ui.pov_note.position = Vector2(500, 72)
-    ui.pov_note.size = Vector2(600, 20)
-    ui.pov_note.visible = false
-    root.add_child(ui.pov_note)
     # centre: status and a quiet mission notice
     ui.status = label("waking the brain", DIM, 16)
     ui.status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -2250,8 +2310,6 @@ func close_neuron() -> void:
 
 func build_stim(groups: Array, drugs: Array, lesions: Array) -> void:
     var sb: VBoxContainer = ui.sbox
-    sb.add_child(button("Back to the fly   (B)", func(): toggle_brain_mode()))
-    sb.add_child(spacer(8))
     sb.add_child(caps("Drugs"))
     for d in drugs:
         var key: String = d[0]
@@ -2299,7 +2357,6 @@ func toggle_brain_mode() -> void:
         toggle_charts()
     brain_mode = not brain_mode
     ui.big_brain.visible = brain_mode
-    ui.big_note.visible = brain_mode
     ui.big_legend.visible = brain_mode
     ui.fly_frame.visible = brain_mode
     if not brain_mode:
@@ -2308,6 +2365,62 @@ func toggle_brain_mode() -> void:
     ui.sbox.visible = brain_mode
     ui.brain_view.visible = not brain_mode          # the big brain replaces the small one
     ui.small_legend.visible = not brain_mode
+
+
+func set_view(v: String) -> void:
+    # one view at a time; the key or tab of the view you're already in goes back to the fly
+    if v == view and v != "fly":
+        v = "fly"
+    if pov != (v == "eyes"):
+        toggle_pov()
+    if free_cam != (v == "free"):
+        toggle_free_cam()
+    if brain_mode != (v == "brain"):
+        toggle_brain_mode()
+    if ui.charts_panel.visible != (v == "charts"):
+        toggle_charts()
+    follow = v != "room"
+    view = v
+    for k in view_tabs.keys():
+        set_active(view_tabs[k], k == v)
+    for row in VIEWS:
+        if row[0] == v:
+            ui.hint.text = row[2]
+    show_panels()
+
+
+func show_panels() -> void:
+    # H hides the panels to see the 3D scene whole; chart mode has its own layout
+    ui.left.visible = not panels_hidden and view != "charts"
+    ui.right.visible = not panels_hidden and view != "charts"
+    ui.bottom.visible = not panels_hidden
+
+
+func tabbed(parent: VBoxContainer, names: Array) -> Array:
+    # a row of tabs over pages, one page showing at a time; returns the pages to fill
+    var row := HBoxContainer.new()
+    row.add_theme_constant_override("separation", 4)
+    parent.add_child(row)
+    var pages := []
+    var tabs := []
+    var pick := func(k: int) -> void:
+        for j in pages.size():
+            pages[j].visible = j == k
+            set_active(tabs[j], j == k)
+    for k in names.size():
+        var t := button(names[k], pick.bind(k))
+        t.alignment = HORIZONTAL_ALIGNMENT_CENTER
+        t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+        row.add_child(t)
+        tabs.append(t)
+    parent.add_child(spacer(6))
+    for k in names.size():
+        var page := VBoxContainer.new()
+        page.add_theme_constant_override("separation", 4)
+        parent.add_child(page)
+        pages.append(page)
+    pick.call(0)
+    return pages
 
 
 func set_active(b: Button, active: bool) -> void:
@@ -2324,11 +2437,9 @@ func toggle_pov() -> void:
             toggle_brain_mode()
         if ui.charts_panel.visible:
             toggle_charts()
-    pov_vp.size = Vector2i(get_viewport().get_visible_rect().size) - Vector2i(0, 88)   # the same shape as where it is shown
+    pov_vp.size = Vector2i(get_viewport().get_visible_rect().size) - Vector2i(0, TOP_BAR)   # the same shape as where it is shown
     pov_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS if pov else SubViewport.UPDATE_DISABLED
     ui.pov_view.visible = pov
-    ui.pov_bg.visible = pov
-    ui.pov_note.visible = pov
 
 
 func toggle_free_cam() -> void:
@@ -2361,7 +2472,7 @@ func update_ui(m: Dictionary) -> void:
     ui.score.text = "%d" % int(m["score"])
     var slow := float(m["slow"])
     var hh := float(m["clock"])
-    ui.clock.text = "day %d  %02d:%02d %s   ·   " % [int(m["day"]), int(hh), int(fmod(hh, 1.0) * 60.0), "night" if m["night"] else "day"] + "%.1f s   ·   %s   ·   %d neurons firing   ·   %s" % [float(m["t"]), "real time" if slow < 1.15 else "%.1fx slower than real time" % slow, int(m["firing"]), str(m["speed"])]
+    ui.clock.text = "day %d  %02d:%02d %s   ·   " % [int(m["day"]), int(hh), int(fmod(hh, 1.0) * 60.0), "night" if m["night"] else "day"] + "%.1f s   ·   %s   ·   %d firing   ·   %s" % [float(m["t"]), "real time" if slow < 1.15 else "%.1fx slower" % slow, int(m["firing"]), str(m["speed"])]
     var eat := float(m["eat"])
     var run := float(m["run"])
     ui.bar_eat.value = clampf(eat / 1.5, 0, 100)
@@ -2414,7 +2525,7 @@ func run_test(delta: float) -> void:
         for s in seq:
             if test_t - delta < s[0] and test_t >= s[0]:
                 if s[1] == "":
-                    toggle_brain_mode()
+                    set_view("brain")
                 else:
                     send({"cmd": "stim", "name": s[1], "mode": "on"})   # a second "on" turns it off
         var f := int((test_t - 1.2) / 0.1)
@@ -2439,7 +2550,7 @@ func run_test(delta: float) -> void:
         return
     if "chartclip" in OS.get_cmdline_user_args():   # frames of chart mode: sugar, then a scare, then the male
         if test_t - delta < 0.5 and test_t >= 0.5:
-            toggle_charts()
+            set_view("charts")
         for s in [[1.5, "sugar"], [6.5, "scare"], [9.0, "male"]]:
             if test_t - delta < s[0] and test_t >= s[0]:
                 send({"cmd": "action", "name": s[1]})
@@ -2451,7 +2562,7 @@ func run_test(delta: float) -> void:
         return
     if "eyesbrain" in OS.get_cmdline_user_args():       # Brain mode with its eyes open: a male walks around it
         if test_t - delta < 0.5 and test_t >= 0.5:
-            toggle_brain_mode()
+            set_view("brain")
             ui.eyes_frame.visible = true
             send({"cmd": "action", "name": "male"})
         if test_t - delta < 7.0 and test_t >= 7.0 and test_shots.size() > 0:
@@ -2461,7 +2572,7 @@ func run_test(delta: float) -> void:
         return
     if "brainmode" in OS.get_cmdline_user_args():
         if test_t - delta < 1.0 and test_t >= 1.0:
-            toggle_brain_mode()
+            set_view("brain")
             send({"cmd": "stim", "name": "sugar_n", "mode": "on"})
             send({"cmd": "stim", "name": "heat_n", "mode": "on"})
             send({"cmd": "stim", "name": "mdn", "mode": "on"})
@@ -2485,7 +2596,7 @@ func run_test(delta: float) -> void:
         var key := InputEventKey.new()
         key.keycode = KEY_W
         if test_t - delta < 1.0 and test_t >= 1.0:
-            toggle_free_cam()
+            set_view("free")
             key.pressed = true
             Input.parse_input_event(key)
         if test_t - delta < 3.0 and test_t >= 3.0:
@@ -2498,7 +2609,7 @@ func run_test(delta: float) -> void:
             get_tree().quit()
         return
     if "pov" in OS.get_cmdline_user_args() and test_t - delta < 0.3 and test_t >= 0.3:
-        toggle_pov()
+        set_view("eyes")
     if "eyes" in OS.get_cmdline_user_args() and test_t - delta < 0.3 and test_t >= 0.3:
         ui.eyes_frame.visible = true
     if "roomclip" in OS.get_cmdline_user_args():       # orbit the whole room, frames 0.1 s apart: check for flicker
@@ -2520,7 +2631,7 @@ func run_test(delta: float) -> void:
         cam_pitch = 0.3
     var steps := [[1.0, {"cmd": "action", "name": "sugar"}], [9.0, {"cmd": "action", "name": "scare"}]]
     if "charts" in OS.get_cmdline_user_args() and test_t - delta < 0.5 and test_t >= 0.5:
-        toggle_charts()
+        set_view("charts")
     if "male" in OS.get_cmdline_user_args() and test_t - delta < 1.5 and test_t >= 1.5:
         send({"cmd": "action", "name": "male"})
     if "heatlamp" in OS.get_cmdline_user_args() and test_t - delta < 1.5 and test_t >= 1.5 and not st.is_empty():

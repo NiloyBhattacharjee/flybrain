@@ -116,15 +116,13 @@ on the fly and its live brain. On the right:
 
 | Key / mouse | Action |
 |---|---|
-| **B** | Brain mode |
-| **C** | Chart mode |
+| **F R V G B C** | The views, also tabs in the top bar: Fly (follow it), Room (the whole bedroom), Eyes (first person, in grey as its eyes send it to the brain), Free camera (WASD, Q/E, Shift), Brain mode, Chart mode. The key of the view you're in goes back to the fly. |
+| **H** | Hide the panels to see the 3D scene whole |
 | **I** | What its eyes see (and close or open them) |
 | Right-drag | Turn the camera (or the brain, in Brain mode) |
 | Wheel | Zoom |
 | Left-click | Place the selected tool, or inspect a neuron in Brain mode |
-| **V** | Its view: first person, from its head, in grey as its eyes send it to the brain |
-| **G** | Free camera (WASD to fly around) |
-| **F** | Follow the fly on / off |
+| Space | Pause |
 | Arrows | Move the fly by hand |
 
 ## The terminal lab
